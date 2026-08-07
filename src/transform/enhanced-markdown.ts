@@ -12,7 +12,9 @@ import { buildMarkdownTableText } from './table-markdown.js';
 import {
   collectCollapsedCodeRangesDeep,
   findCalloutCloseTrailingRange,
+  findExtendedClosingFenceEnd,
   findNestedUnclosedCalloutOpenHtml,
+  findUnterminatedFenceStart,
   repairBrokenCodeFences,
   stripPositionsDeep,
   validateProtectedRanges,
@@ -460,6 +462,10 @@ function columnsMarkdown(value: string): string | undefined {
 interface KnownTagExpansion {
   body: string;
   trailing: string;
+  // trailingの絶対offset（sourceText基準）。呼び出し元がhtmlノードの
+  // position.start.offsetを渡した場合のみ計算される（HTML fragment/root
+  // 境界をまたぐ崩壊コードフェンスのtrailing拡張に使う）。
+  trailingStart?: number;
 }
 
 interface KnownTagRange {
@@ -640,13 +646,20 @@ function matchingKnownTagRange(
 function knownTagExpansion(
   value: string,
   tagName: (typeof inlineKnownTagNames)[number],
+  valueStartOffset?: number,
 ): KnownTagExpansion | undefined {
+  const leadingTrim = value.length - value.trimStart().length;
   const trimmed = value.trim();
   const range = matchingKnownTagRange(trimmed, tagName);
   if (range === undefined) return undefined;
   const body = trimmed.slice(range.bodyStart, range.closingStart).trim();
-  const trailing = trimmed.slice(range.closingEnd).replace(/^\r?\n/u, '');
-  return { body, trailing };
+  const rawTrailing = trimmed.slice(range.closingEnd);
+  const trailing = rawTrailing.replace(/^\r?\n/u, '');
+  const newlineSkip = rawTrailing.length - trailing.length;
+  if (valueStartOffset === undefined) return { body, trailing };
+  const trailingStart =
+    valueStartOffset + leadingTrim + range.closingEnd + newlineSkip;
+  return { body, trailing, trailingStart };
 }
 
 // CommonMarkのHTMLブロック（type 7）は次の空行に到達するまで後続行を
@@ -658,8 +671,94 @@ function knownTagExpansion(
 // フェンスの保護範囲を確定してから修復し、transformParentを再帰適用
 // する。trailingは独立した文字列のため、外側のprotectedRanges/
 // sourceTextとは無関係に扱える。
-function expandTrailingHtmlFragment(trailing: string): RootContent[] {
-  if (trailing.length === 0) return [];
+//
+// HTML fragment/root境界をまたぐ崩壊コードフェンス: trailingを独立
+// 文字列として再parseした結果が崩壊フェンス開始シグネチャで終わる
+// 場合（本来の閉じフェンスがtrailing
+// の境界より後の元文書側にある場合）、`extension`（絶対offsetの
+// trailingStart・元文書全体のfullSourceText・pre-scanで確定済みの
+// protectedRanges）を使い、元文書側で対応する閉じフェンスをprotectedRanges
+// で確認できた範囲に限って探し、trailingをその閉じフェンスの終端まで
+// 拡張して再度reparseし直す。`extension`が渡されない呼び出し元
+// （trailingの絶対offsetを安全に算出できない場合）では従来どおり
+// fail-closedのまま返す。
+interface TrailingExtensionContext {
+  trailingStart: number;
+  fullSourceText: string;
+  protectedRanges: readonly ProtectedRange[];
+}
+
+interface TrailingExpansionResult {
+  nodes: RootContent[];
+  // 「元の境界」を超えて追加の絶対offset範囲を消費した場合の消費終端。
+  // 呼び出し元はこれより前方に位置する後続の兄弟ノードを二重に出力
+  // しないようスキップする。
+  consumedEnd?: number;
+}
+
+function tryExtendTrailingAcrossBoundary(
+  fragmentChildren: readonly RootContent[],
+  trailing: string,
+  extension: TrailingExtensionContext,
+): { fragment: Root; consumedEnd: number } | undefined {
+  // trailingが呼び出し元の主張どおりfullSourceText[trailingStart...]と
+  // 一致することを確認する。listItem等のコンテナ内では、htmlノードの
+  // valueからインデント接頭辞が除去されることがあり、position.start.offset
+  // を起点にした計算がずれる場合がある。ずれた状態で拡張すると誤った
+  // 範囲を切り出しうるため、前提が崩れている場合は拡張せずfail-closedへ
+  // 倒す。
+  if (!extension.fullSourceText.startsWith(trailing, extension.trailingStart))
+    return undefined;
+  const unterminated = findUnterminatedFenceStart(fragmentChildren, trailing);
+  if (unterminated === undefined) return undefined;
+  const openFenceLineAbsoluteStart =
+    extension.trailingStart + unterminated.startOffset;
+  const boundaryEnd = extension.trailingStart + trailing.length;
+  const extendedEnd = findExtendedClosingFenceEnd(
+    extension.fullSourceText,
+    openFenceLineAbsoluteStart,
+    boundaryEnd,
+    extension.protectedRanges,
+  );
+  if (extendedEnd === undefined || extendedEnd <= boundaryEnd) return undefined;
+  const extendedTrailing = extension.fullSourceText.slice(
+    extension.trailingStart,
+    extendedEnd,
+  );
+  try {
+    const extendedFragment = unified()
+      .use(remarkParse)
+      .use(remarkGfm)
+      .parse(extendedTrailing);
+    const extendedProtectedRanges = validateProtectedRanges(
+      collectCollapsedCodeRangesDeep(extendedFragment, extendedTrailing),
+      extendedTrailing.length,
+    );
+    transformParent(
+      extendedFragment,
+      extendedTrailing,
+      extendedProtectedRanges,
+    );
+    // 拡張後もなお未解決な場合は、過剰に消費するより安全側に倒し
+    // 拡張を採用しない（既存のfail-closedへフォールバックする）。
+    if (
+      findUnterminatedFenceStart(
+        extendedFragment.children,
+        extendedTrailing,
+      ) !== undefined
+    )
+      return undefined;
+    return { fragment: extendedFragment, consumedEnd: extendedEnd };
+  } catch {
+    return undefined;
+  }
+}
+
+function expandTrailingHtmlFragment(
+  trailing: string,
+  extension?: TrailingExtensionContext,
+): TrailingExpansionResult {
+  if (trailing.length === 0) return { nodes: [] };
   try {
     const trailingFragment = unified()
       .use(remarkParse)
@@ -673,19 +772,52 @@ function expandTrailingHtmlFragment(trailing: string): RootContent[] {
     // ここで個別に呼ぶと二重適用になり誤修復の原因になる（実データで
     // 確認済み：二重適用時に崩壊コードフェンスが未修復のまま残った）。
     transformParent(trailingFragment, trailing, trailingProtectedRanges);
-    for (const node of trailingFragment.children) {
+
+    const extended =
+      extension === undefined
+        ? undefined
+        : tryExtendTrailingAcrossBoundary(
+            trailingFragment.children,
+            trailing,
+            extension,
+          );
+    const resultFragment = extended?.fragment ?? trailingFragment;
+    for (const node of resultFragment.children) {
       restoreUnderscoreTagsDeep(node);
       stripPositionsDeep(node);
     }
-    return trailingFragment.children;
+    return extended === undefined
+      ? { nodes: resultFragment.children }
+      : { nodes: resultFragment.children, consumedEnd: extended.consumedEnd };
   } catch {
     // remark-parseは通常どのような文字列に対しても例外を投げないため
     // 実行時には到達しない想定だが、中途半端に変換するより安全側に倒し、
     // trailingは生文字列のまま段落として保全する（情報損失にはならない）。
-    return [
-      { type: 'paragraph', children: [{ type: 'text', value: trailing }] },
-    ];
+    return {
+      nodes: [
+        { type: 'paragraph', children: [{ type: 'text', value: trailing }] },
+      ],
+    };
   }
+}
+
+// expandTrailingHtmlFragmentがtrailingの「元の境界」を超えて消費した
+// 場合、呼び出し元は消費終端（絶対offset）より前方に位置する後続の
+// 兄弟ノードを、二重に出力しないようスキップする
+// （repairBrokenCodeFencesの`index = cursor + 1`と同じ考え方）。
+function skipConsumedSiblings(
+  children: readonly RootContent[],
+  fromIndex: number,
+  consumedEnd: number | undefined,
+): number {
+  if (consumedEnd === undefined) return fromIndex;
+  let index = fromIndex;
+  while (index < children.length) {
+    const start = children[index]?.position?.start.offset;
+    if (start === undefined || start >= consumedEnd) break;
+    index += 1;
+  }
+  return index;
 }
 
 function inlineParagraph(children: readonly PhrasingContent[]): RootContent[] {
@@ -1168,6 +1300,7 @@ function splitAtCalloutClose(
 function joinSplitCallouts(
   children: RootContent[],
   sourceText: string,
+  protectedRanges: readonly ProtectedRange[],
 ): RootContent[] {
   const result: RootContent[] = [];
   let index = 0;
@@ -1238,10 +1371,21 @@ function joinSplitCallouts(
         // 場合（callout吸収の影響で元のpre-scanが正しく走らなかった等）
         // に保護範囲が空になり、trailing内の崩壊コードフェンスが
         // 未検出のまま残る欠陥が実データで確認された。
+        let nextIndex = index + 2;
         if (trailing.length > 0) {
-          result.push(...expandTrailingHtmlFragment(trailing));
+          const expansion = expandTrailingHtmlFragment(trailing, {
+            trailingStart: closeRange.trailingStart,
+            fullSourceText: sourceText,
+            protectedRanges,
+          });
+          result.push(...expansion.nodes);
+          nextIndex = skipConsumedSiblings(
+            children,
+            nextIndex,
+            expansion.consumedEnd,
+          );
         }
-        index += 2;
+        index = nextIndex;
         continue;
       }
     }
@@ -1283,10 +1427,26 @@ function joinSplitCallouts(
     // 影響で元のpre-scanが正しく走らなかった等）に保護範囲が空になり、
     // trailing内の崩壊コードフェンスが未検出のまま残る欠陥が実データで
     // 確認された。
+    let nextIndex = index + 2;
     if (trailing.length > 0) {
-      result.push(...expandTrailingHtmlFragment(trailing));
+      const expansion = expandTrailingHtmlFragment(
+        trailing,
+        trailingRange !== undefined
+          ? {
+              trailingStart: trailingRange.trailingStart,
+              fullSourceText: sourceText,
+              protectedRanges,
+            }
+          : undefined,
+      );
+      result.push(...expansion.nodes);
+      nextIndex = skipConsumedSiblings(
+        children,
+        nextIndex,
+        expansion.consumedEnd,
+      );
     }
-    index += 2;
+    index = nextIndex;
   }
   return result;
 }
@@ -1305,9 +1465,21 @@ function transformParent(
   parent.children = joinSplitCallouts(
     parent.children as RootContent[],
     sourceText,
+    protectedRanges,
   );
   const transformed: RootContent[] = [];
+  // HTML fragment/root境界をまたぐ崩壊コードフェンスに対するtrailing拡張が
+  // trailingの「元の境界」を超えて後続の兄弟ノードを消費した場合、
+  // その消費終端（絶対offset）より前方に位置する後続の
+  // 兄弟ノードを二重に出力しないようスキップする。
+  let skipUntilOffset: number | undefined;
   for (const child of parent.children as RootContent[]) {
+    if (skipUntilOffset !== undefined) {
+      const start = child.position?.start.offset;
+      if (start === undefined || start >= skipUntilOffset)
+        skipUntilOffset = undefined;
+      else continue;
+    }
     if (child.type === 'paragraph') {
       transformed.push(
         ...prepareInlineExpansionNodes(
@@ -1320,7 +1492,12 @@ function transformParent(
     }
     if (child.type === 'html') {
       if (isTableOfContentsMarkdown(child.value)) continue;
-      const calloutExpansion = knownTagExpansion(child.value, 'callout');
+      const childStart = child.position?.start.offset;
+      const calloutExpansion = knownTagExpansion(
+        child.value,
+        'callout',
+        childStart,
+      );
       if (calloutExpansion !== undefined) {
         const trimmedValue = child.value.trim();
         const openingEnd = trimmedValue.indexOf('>');
@@ -1332,9 +1509,18 @@ function transformParent(
             formatCallout(openingTag, calloutExpansion.body),
           ),
         });
-        transformed.push(
-          ...expandTrailingHtmlFragment(calloutExpansion.trailing),
+        const expansion = expandTrailingHtmlFragment(
+          calloutExpansion.trailing,
+          calloutExpansion.trailingStart === undefined
+            ? undefined
+            : {
+                trailingStart: calloutExpansion.trailingStart,
+                fullSourceText: sourceText,
+                protectedRanges,
+              },
         );
+        transformed.push(...expansion.nodes);
+        skipUntilOffset = expansion.consumedEnd;
         continue;
       }
       const columns = columnsMarkdown(child.value);
@@ -1355,7 +1541,7 @@ function transformParent(
         continue;
       }
       const syncedBlock = syncedBlockTagNames
-        .map((tagName) => knownTagExpansion(child.value, tagName))
+        .map((tagName) => knownTagExpansion(child.value, tagName, childStart))
         .find((expansion) => expansion !== undefined);
       if (syncedBlock !== undefined) {
         const fragment = unified()
@@ -1372,7 +1558,18 @@ function transformParent(
         transformParent(fragment, syncedBlock.body, []);
         for (const node of fragment.children) restoreUnderscoreTagsDeep(node);
         transformed.push(...fragment.children);
-        transformed.push(...expandTrailingHtmlFragment(syncedBlock.trailing));
+        const expansion = expandTrailingHtmlFragment(
+          syncedBlock.trailing,
+          syncedBlock.trailingStart === undefined
+            ? undefined
+            : {
+                trailingStart: syncedBlock.trailingStart,
+                fullSourceText: sourceText,
+                protectedRanges,
+              },
+        );
+        transformed.push(...expansion.nodes);
+        skipUntilOffset = expansion.consumedEnd;
         continue;
       }
       transformed.push({

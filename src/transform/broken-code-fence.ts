@@ -1014,6 +1014,84 @@ function tryRepairAbsorbedParagraphSignature(
 // 場合のみ実際に修復する。含まれない場合、pre-scanで保護されなかった
 // range（トップレベル以外、またはfragment再帰内）であり、pre-parse
 // 正規化の影響を受けた可能性を排除できないため修復しない。
+// 階層B（HTML fragment/root境界をまたぐ崩壊コードフェンス）: trailingを
+// 独立文字列として再parseした結果、崩壊フェンス開始シグネチャ（空code+
+// lang付き、閉じフェンス行のみ）を持つlistが、後続の兄弟ノード（すべて
+// paragraph型）を伴ったままtrailingの配列末尾に達し、閉じフェンス側の
+// 終端候補が見つからないまま終わっている場合を検出する。この場合、
+// 本来の閉じフェンスはtrailingの境界より後の元文書側に存在する。
+export interface UnterminatedFenceStart {
+  startOffset: number;
+}
+
+export function findUnterminatedFenceStart(
+  children: readonly RootContent[],
+  sourceText: string,
+): UnterminatedFenceStart | undefined {
+  for (let index = children.length - 1; index >= 0; index -= 1) {
+    const node = children[index]!;
+    if (node.type !== 'list') continue;
+    const startNode = findTrailingBrokenCodeStart(node, sourceText);
+    if (startNode === undefined) continue;
+    const rest = children.slice(index + 1);
+    if (!rest.every((child) => child.type === 'paragraph')) continue;
+    const startOffset = offsetOf(startNode, 'start');
+    if (startOffset === undefined) continue;
+    return { startOffset };
+  }
+  return undefined;
+}
+
+// findUnterminatedFenceStartが検出した崩壊フェンス開始（絶対offset
+// `openFenceLineAbsoluteStart`）に対応する閉じフェンスを、元文書全体
+// （`fullSourceText`）側で探す。事前確定済みの`protectedRanges`
+// （collectCollapsedCodeRangesDeepによるpre-scan結果、元文書の絶対offset
+// 座標系）の中に、この開始位置から始まる確定範囲が見つかった場合のみ
+// （tryRepairIsolatedCodeSignature/tryRepairAbsorbedParagraphSignatureと
+// 同じ判定ロジックで事前に検証済みの範囲）、その範囲の終端から閉じ
+// フェンス自身の自然な吸収終端（その位置を独立にparseした最初の
+// トップレベルノードの終端）を求めて返す。
+//
+// confirmedRange.endは、pre-scanの経路2（paragraph吸収型、
+// tryRepairAbsorbedParagraphSignature相当）に一致した場合、
+// 「閉じフェンス行の行末」（termination.fenceLineEnd）を指すことがあり、
+// これは呼び出し元（joinSplitCallouts/transformParent）が実際に処理する
+// children配列上のある兄弟ノードの`position`範囲の**途中**を指しうる
+// （extractTrailingFromParagraphが本来救い出すはずの後続本文が、その
+// 兄弟ノードの終端までに残っている）。呼び出し元は兄弟ノードを単位に
+// しかスキップできないため、この場合に返り値を採用すると、その後続
+// 本文がノードごと丸ごと失われる（安全不変条件8に抵触）。
+// そのため、confirmedRange.endから独立にparseした最初のトップレベル
+// ノードがoffset0から始まる場合（＝経路1・孤立codeノード型に一致し、
+// 拡張終端がノード自身の自然な終端と一致することを確認できる場合）
+// のみ値を返す。それ以外（経路2一致、parse失敗）はundefinedを返し、
+// 呼び出し元は既存のfail-closedを維持する。
+export function findExtendedClosingFenceEnd(
+  fullSourceText: string,
+  openFenceLineAbsoluteStart: number,
+  boundaryEnd: number,
+  protectedRanges: readonly ProtectedRange[],
+): number | undefined {
+  const confirmedRange = protectedRanges.find(
+    (range) =>
+      range.start === openFenceLineAbsoluteStart && range.end > boundaryEnd,
+  );
+  if (confirmedRange === undefined) return undefined;
+  try {
+    const probe = fragmentProcessor.parse(
+      fullSourceText.slice(confirmedRange.end),
+    );
+    const first = probe.children[0];
+    const firstStart = first?.position?.start.offset;
+    const firstEnd = first?.position?.end.offset;
+    if (firstStart === 0 && firstEnd !== undefined)
+      return confirmedRange.end + firstEnd;
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 export function repairBrokenCodeFences(
   children: RootContent[],
   sourceText: string,

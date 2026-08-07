@@ -416,19 +416,56 @@ describe('transformEnhancedMarkdown', () => {
     );
   });
 
-  it('HTMLノード境界をまたぐ崩壊コードフェンスは内容を失わず安全側で未修復のまま保持する', async () => {
+  it('開始フェンスがHTML fragment境界、終了フェンスが元文書の次ノードに分断されても単一のcodeブロックとして修復される', async () => {
     const input =
       '<synced_block url="first">\n<callout>First note</callout>\n</synced_block>\nBetween\n<synced_block url="second">\n<callout>Second note</callout>\n</synced_block>\n- item\n  <callout>Nested note\n</callout>\n1. code example\n   ```plain text\npublic abstract class Duck {\n  QuackBehabior quackBehavior;\n\n  public void performQuack() {\n    quackBehavior.quack();\n  }\n}\n   ```\nAfter';
 
     const output = await transformEnhancedMarkdown(input);
 
-    // 開始フェンスがHTML fragment、終了フェンスが元文書の次ノードに
-    // 分断される構造は未対応である。誤った範囲をコード化せず、著者の
-    // 本文を保全するfail-closedの特性を、境界対応の設計が決まるまで固定する。
-    expect(output).toContain('QuackBehabior quackBehavior;');
-    expect(output).toContain('public void performQuack()');
-    expect(output).toContain('```plain text\n   ```');
-    expect(output).toContain('```\nAfter\n```');
+    expect(output).toBe(
+      '> [!note]\n> First note\n\nBetween\n\n> [!note]\n> Second note\n\n- item\n  > [!note]\n  > Nested note\n\n1. code example\n   ```plain text\n   public abstract class Duck {\n     QuackBehabior quackBehavior;\n\n     public void performQuack() {\n       quackBehavior.quack();\n     }\n   }\n   ```\n\nAfter\n',
+    );
+  });
+
+  it('HTML fragment境界をまたいでも対応する閉じフェンスが元文書側に見つからない場合は内容を失わず安全側で未修復のまま保持する', async () => {
+    const input =
+      '<synced_block url="first">\n<callout>First note</callout>\n</synced_block>\n- item\n  <callout>Nested note\n</callout>\n1. code example\n   ```plain text\npublic abstract class Duck {\n  QuackBehabior quackBehavior;';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    // 対応する閉じフェンスが元文書のどこにも存在しない（入力がそこで
+    // 終わっている）ため、拡張スキャンで確認できずfail-closedのまま
+    // 保持される。
+    expect(output).toBe(
+      '> [!note]\n> First note\n\n- item\n  > [!note]\n  > Nested note\n\n1. code example\n   ```plain text\n   ```\n\npublic abstract class Duck {\nQuackBehabior quackBehavior;\n',
+    );
+  });
+
+  it('拡張スキャンで見つかった閉じ候補が後続本文をparagraph途中に吸収する形の場合、兄弟ノードの途中で切り取ることによる情報損失を避けて安全側で未修復のまま保持する', async () => {
+    const input =
+      '<synced_block url="a">\n<callout>Note</callout>\n</synced_block>\n1. more\n\t```plain text\npublic abstract class Duck{\n\n}\n\t```\nafter fence text.\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    // 拡張終端が独立parseでノード自身の自然な終端と確認できない
+    // （paragraph吸収型の閉じフェンス候補は、後続本文を含むより大きな
+    // paragraphノードの途中を指しうる）場合は拡張を採用しない。
+    // 修復前と同じfail-closedの出力になり、"after fence text."を含む
+    // 本文がノードごと失われないことを確認する。
+    expect(output).toBe(
+      '> [!note]\n> Note\n\n1. more\n   ```plain text\n   ```\n\npublic abstract class Duck{\n\n}\n\\`\\`\\`\nafter fence text.\n',
+    );
+  });
+
+  it('リスト境界をまたぐcallout分裂のtrailingが本文途中で切れても後続ノードのコードフェンスを含めて単一のcodeブロックとして修復される', async () => {
+    const input =
+      '- リスト項目\n  <callout>この設計では、飛ぶ振る舞いや鳴く振る舞いが継承ではなく実装に任される\n</callout>\n1. サンプル\n   ```java\npublic class Duck {\n  FlyBehavior flyBehavior;\n\n  public void performFly() {\n    flyBehavior.fly();\n  }\n}\n   ```\nAfter2';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe(
+      '- リスト項目\n  > [!note]\n  > この設計では、飛ぶ振る舞いや鳴く振る舞いが継承ではなく実装に任される\n\n1. サンプル\n   ```java\n   public class Duck {\n     FlyBehavior flyBehavior;\n\n     public void performFly() {\n       flyBehavior.fly();\n     }\n   }\n   ```\n\nAfter2\n',
+    );
   });
 
   it('columns内にネストしたsynced_blockも元の綴りを保つ', async () => {
