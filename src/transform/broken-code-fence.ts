@@ -70,11 +70,12 @@ function indentWidth(indent: string): number {
 // 開始フェンスのインデント幅には上限を設けない（リスト内フェンスは
 // コンテナ相対のインデントを持ち、番号付きリストの項目番号が2桁になると
 // マーカー幅が4文字になるため絶対インデントは変動する）。一方、終了候補
-// （`maxIndent`指定時）は先頭空白をCommonMarkのfenced codeとして成立する
-// 0〜3文字に制限する。これを超えるインデントを持つcode(lang無し)ノードは
-// 4スペースインデントによる「本物の」インデントコードブロックであり、
-// その1行目がたまたまfence marker風の文字列で始まっていても、崩壊
-// シグネチャの終了候補として誤認識してはならない。戻り値の`indent`は
+// （`maxIndent`指定時）は先頭空白の実効幅を、呼び出し元が渡す上限
+// （通常は対応する開始フェンス自身の実効幅）に制限する。これを超える
+// インデントを持つcode(lang無し)ノードは、開始フェンスと無関係な
+// インデントコードブロックである可能性が高く、その1行目がたまたま
+// fence marker風の文字列で始まっていても、崩壊シグネチャの終了候補として
+// 誤認識してはならない。戻り値の`indent`は
 // raw文字列のまま（タブ・スペースを区別）保持する。paragraph吸収型
 // シグネチャ（findFenceLineCandidatesInParagraph）の開始・終了行
 // indentation判定は、raw文字列の完全一致ではなく`indentWidth`による
@@ -110,9 +111,12 @@ function fenceMarkerAtLineOf(
 // する。`ownOpeningMarker`はこのノード自身の開始行（＝崩壊シグネチャの
 // 終了候補としての開始位置）のマーカーを渡す。閉じ行はノード自身の開始
 // フェンスと文字種・長さが対応していなければならない（別ノードの開始
-// フェンスとの対応は無関係）。閉じ行の先頭空白もCommonMarkのfenced code
-// として成立する0〜3文字に制限する（`isCollapsedFenceTerminator`の
-// 終了候補判定と条件を揃える）。
+// フェンスとの対応は無関係）。閉じ行の先頭空白は、`ownOpeningMarker`
+// 自身の実測インデント幅を上限に制限する（`isCollapsedFenceTerminator`の
+// 終了候補判定と条件を揃える。CommonMark上、リスト継続に必要な分だけ
+// インデントされた閉じフェンスは開始フェンスと同じかそれ以下の幅であれば
+// 妥当なため。実Notion APIが番号付きリスト内のフェンスをタブ（実効幅4）
+// でインデントして出力するケースに対応する）。
 function hasOwnClosingFenceLine(
   node: Code,
   sourceText: string,
@@ -130,7 +134,7 @@ function hasOwnClosingFenceLine(
   const match = fenceMarkerLinePattern.exec(line);
   if (!match) return false;
   const indent = match[1]!;
-  if (indentWidth(indent) > 3) return false;
+  if (indentWidth(indent) > indentWidth(ownOpeningMarker.indent)) return false;
   const infoString = match[3]!.trim();
   if (infoString.length > 0) return false;
   const marker = match[2]!;
@@ -144,8 +148,9 @@ function hasOwnClosingFenceLine(
 // 本当に「崩壊した開始フェンスに対応する閉じフェンス跡」でありうるかを
 // 検証する。次の条件をすべて満たさない限り、終了候補として扱わない：
 // (1) 生Markdown文字列上で実際にfence marker行から始まり、info string
-//     （言語指定）を持たない、かつ先頭空白が0〜3文字である（4スペース
-//     インデントによるコードブロックを誤って終了候補と認識しない）
+//     （言語指定）を持たない、かつ先頭空白の実効幅が開始フェンス自身の
+//     実効幅以下である（無関係な、開始フェンスより深くインデントされた
+//     コードブロックを誤って終了候補と認識しない）
 // (2) fence文字種が開始ノードと一致する
 // (3) fence marker長が開始ノード以上（CommonMarkの閉じフェンス条件）
 // (4) 終了候補ノード自身を閉じる有効な終了フェンス行を持たない（持つ
@@ -166,11 +171,12 @@ function isCollapsedFenceTerminator(
   const openMarker = fenceMarkerAtLineOf(sourceText, startOffset, {
     requireNoInfoString: false,
   });
+  if (openMarker === undefined) return false;
   const closeMarker = fenceMarkerAtLineOf(sourceText, endOffset, {
     requireNoInfoString: true,
-    maxIndent: 3,
+    maxIndent: indentWidth(openMarker.indent),
   });
-  if (openMarker === undefined || closeMarker === undefined) return false;
+  if (closeMarker === undefined) return false;
   if (openMarker.char !== closeMarker.char) return false;
   if (closeMarker.length < openMarker.length) return false;
   return !hasOwnClosingFenceLine(endNode, sourceText, closeMarker);
@@ -372,11 +378,17 @@ function extractTrailingFromParagraph(
   return sourceText.slice(contentStart, paragraphEnd);
 }
 
-// 閉じフェンス跡（孤立codeノード）は、CommonMark上「新たに開いたが閉じ
-// られていないコードフェンス」として扱われるため、その直後に他の本文が
-// 続く実データでは、次の実際のフェンスまたはEOFまでの本文をvalueへ
-// 巻き込んでしまう（value===''にならない）。巻き込まれた本文を生
-// Markdown文字列から取り出す。何も巻き込んでいない場合は空文字列を返す。
+// 閉じフェンス跡（孤立codeノード）は、実効インデント幅が0〜3のときは
+// CommonMark上「新たに開いたが閉じられていないコードフェンス」として
+// 扱われ、その直後に他の本文が続く実データでは、次の実際のフェンスまたは
+// EOFまでの本文をvalueへ巻き込んでしまう（value===''にならない）。一方、
+// 実効インデント幅が4以上（例: タブ1つ）のときはCommonMarkの「インデント
+// コードブロック」規則で扱われ、value自体がインデント除去後の生の内容
+// （フェンス跡の文字列そのもの含む）になるため、value===''になるとは
+// 限らない。いずれの場合も、閉じフェンス自身の行の直後（次の改行の後）から
+// ノード終端までを巻き込まれた後続本文として取り出す。閉じフェンス自身の
+// 行がノードの最後の行（後続本文が無い）の場合はその改行がノード終端と
+// 一致するため、空文字列を返す（異常ではない）。
 function extractTrailingContent(
   sourceText: string,
   endNode: Code,
@@ -387,8 +399,9 @@ function extractTrailingContent(
   if (delimiterStart === undefined || contentEnd === undefined)
     return undefined;
   const afterDelimiterNewline = sourceText.indexOf('\n', delimiterStart);
-  if (afterDelimiterNewline === -1 || afterDelimiterNewline >= contentEnd)
+  if (afterDelimiterNewline === -1 || afterDelimiterNewline > contentEnd)
     return undefined;
+  if (afterDelimiterNewline === contentEnd) return '';
   return sourceText.slice(afterDelimiterNewline + 1, contentEnd);
 }
 

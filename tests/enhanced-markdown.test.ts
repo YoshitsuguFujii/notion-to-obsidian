@@ -842,6 +842,38 @@ describe('transformEnhancedMarkdown', () => {
     );
   });
 
+  it('開始・終了フェンスともにタブ1つ（幅4）でインデントされ、間に空行を挟み終了フェンスが孤立ノードになる場合は単一のコードブロックとして復元される', async () => {
+    const input = '1. text\n\t```js\nline1\n\n\t```\n';
+    const output = await transformEnhancedMarkdown(input);
+    // 開始フェンスの実測インデント幅（タブ1つ=4）を上限にすることで、
+    // 開始・終了とも同じ幅4の終了候補が正当な閉じ候補として許容される。
+    expect(output).toContain('```js');
+    expect(output).toContain('line1');
+    expect(output).not.toContain('\\`\\`\\`');
+    expect(output.match(/```/gu)?.length).toBe(2);
+  });
+
+  it('実Notion API生Markdown（callout直後・空行なしで続くリスト内のタブインデントコードフェンスを含む複合ケース）でコード本文が失われず保持される', async () => {
+    const input =
+      '<callout icon="\u{1F4A1}" color="gray_bg">\n\tこの設計では、飛ぶ振る舞いや鳴く振る舞いがDuckのサブクラス内に隠蔽されなくなるので、別の型のオブジェクトが振る舞いを再利用できます。\n\tまた既存の振る舞いクラスを変更したり、飛ぶ振る舞いをしようするDuckのサブクラスに触れたりすることなく、新しい振る舞いを追加できます。\n\tそのため継承に伴うすべての負担を負うことなく、「再利用」のメリットを享受できます\n</callout>\nDuckもインターフェイスにすべき？→すべきではない。子クラスの共通のプロパティと子で挙動をを変えないメソッドを実装すればメリットを享受できる。\n## カモの振る舞いを統合する\n<span underline="true">重要なのは</span>カモがDuckクラスで定義された鳴くためのメソッドや飛ぶためのメソッドを使用する代わりに、鳴く振る舞いや飛ぶ振る舞いを<span underline="true">委譲(デリゲート)するようになること</span>。\n1. DuckクラスにFlyBehavior型とQuackBehavior型の2つのインスタンス変数を追加する。\n\t1. カモオブジェクト実行時に、これらの変数に特定の振る舞いを代入します。\n2. Duckクラスのfly()とquack()を、performFly()とperformQuack()に置き換える。\n\t```plain text\npublic abstract class Duck{\n  QuackBehabior quackBehavior;\n  \n  public void performQuack(){\n    quackBehavior.quack(); // 参照するオブジェクトに委譲する\n  }\n}\n\t```\n大切なのはそのオブジェクトがquack()の実行方法をしっているということだけ。\n## 振る舞いを動的に設定する';
+    const output = await transformEnhancedMarkdown(input);
+    // このケースは、コード本文中の空白のみの行（"  \n"）がcalloutタグの
+    // HTML block（CommonMark type7、終端条件が空行）の終端条件を満たして
+    // しまい、callout直後から空行なしで続くリスト・コードフェンスまでが
+    // 巨大な1つのHTMLブロックに吸収される、タブインデント修正とは別の
+    // 既存の残存課題（design.md記録済み）を伴う。単一コードブロックへの
+    // 復元はこのケースでは成立しないが、コード本文の内容自体は失われず
+    // 保持される（fail-closed）ことを確認する。
+    expect(output).toContain('QuackBehabior quackBehavior');
+    expect(output).toContain('performQuack(){');
+    expect(output).toContain('quackBehavior.quack();');
+    expect(output).toContain('参照するオブジェクトに委譲する');
+    expect(output).toContain(
+      '大切なのはそのオブジェクトがquack()の実行方法をしっているということだけ。',
+    );
+    expect(output).toContain('振る舞いを動的に設定する');
+  });
+
   it('空行を挟んで開始タグ・終了タグが別ノードに分裂した callout が正しく変換される', async () => {
     const input =
       '例)text\n<callout icon="💡" color="gray_bg">\nbody line1\nbody line2\n\n</callout>\n次の段落\n';
