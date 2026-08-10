@@ -882,6 +882,13 @@ function alignConsumedSiblings(
     if (end > alignedEnd) alignedEnd = end;
     index += 1;
   }
+  // この配列がネストしたコンテナ（listItem/blockquote等）の子である場合、
+  // 最後の兄弟の終端がそのコンテナの実質的な終端になる。それを超えて
+  // 消費すると、コンテナの外にあるノードを内側で取り込んでしまい、外側の
+  // ループはその兄弟をスキップしないため二重出力になる。閉じフェンスの
+  // 行走査は文書末尾までを対象にするので、ここで配列の範囲へ抑える。
+  const lastEnd = children[children.length - 1]?.position?.end.offset;
+  if (lastEnd !== undefined && alignedEnd > lastEnd) return undefined;
   return { alignedEnd, nextIndex: index };
 }
 

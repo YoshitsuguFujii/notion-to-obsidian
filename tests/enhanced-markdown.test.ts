@@ -443,9 +443,8 @@ describe('transformEnhancedMarkdown', () => {
   // 最小抜粋したもの。コードフェンス部分（開始フェンス・コード本文・
   // 閉じフェンス）は実データをそのまま保持し、吸収元calloutの本文だけを
   // 短縮している。コード本文中の「空白のみの行」「行末スペース」は
-  // CommonMarkのHTMLブロック(type 7)吸収を終端させる当事者なので、
-  // 1文字も変えてはならない。合成フィクスチャ（3スペースインデント等）は
-  // 実データの挙動を再現できず修正が3度空振りしたため、以後この形式で固定する。
+  // CommonMarkのHTMLブロック(type 7)吸収を終端させる当事者であり、
+  // 1文字でも変えると再現しなくなるため、整形してはならない。
 
   it('コード本文が空行で始まる場合、callout吸収で分断されたフェンスが本文を失わず単一のcodeブロックへ復元される', async () => {
     // 開始フェンス行の直後が空行のため、吸収は開始フェンス行までで終端する。
@@ -649,109 +648,116 @@ describe('transformEnhancedMarkdown', () => {
     expect(output).not.toContain('<callout');
   });
 
-  // 以下は、分断されたフェンスの閉じ候補を元文書側で探す際に、
-  // CommonMarkの閉じフェンス条件を満たさない行を誤って採用しないことを
-  // 固定する。誤採用するとコード本文の途中で切り取られ、以降の本文が
-  // codeブロックへ巻き込まれる（安全不変条件8に抵触する）。
-  // いずれのケースも期待する振る舞いは「修復しない（fail-closed）」であり、
-  // 本文が1行も失われないことを検証する。
+  // 以下は、分断されたフェンスの閉じ候補を元文書側で探すときの採否を
+  // 固定する。CommonMarkの閉じフェンス条件（info stringなし・文字種一致・
+  // marker長が開始以上・インデント実効幅が開始以下）を満たさない行は
+  // 閉じ候補にならない。条件を満たす行が後方にあればそこまでが本文になり、
+  // どこにもなければ修復せず元の構造を保つ（fail-closed）。
+  // いずれのケースも出力全体を固定し、本文がコードブロックの内と外の
+  // どちらに置かれたかまで弁別する（toContainだけでは誤採用を検出できない）。
 
-  it('info string付きのフェンス行は閉じ候補として採用せず、本文を失わずに保持する', async () => {
+  it('info string付きのフェンス行は閉じ候補にならず、他に候補がなければ修復せず元の構造を保つ', async () => {
     const input =
       '<callout icon="💡">\nNote\n</callout>\n```java\ncode line one;\n\ncode line two;\n```js\nafter\n';
 
     const output = await transformEnhancedMarkdown(input);
 
-    expect(output).toContain('code line one;');
-    expect(output).toContain('code line two;');
-    expect(output).toContain('after');
+    // "```js" はinfo stringを持つため閉じ候補にならない。他に候補がないので
+    // 拡張は行われず、"code line two;" はコードブロックの外に残る。
+    expect(output).toBe(
+      '> [!note]\n> Note\n\n```java\ncode line one;\n```\n\ncode line two;\n\n```js\nafter\n```\n',
+    );
   });
 
-  it('開始フェンスより短いmarkerの行は閉じ候補として採用せず、本文を失わずに保持する', async () => {
+  it('開始フェンスより短いmarkerの行は閉じ候補にならず、他に候補がなければ修復せず元の構造を保つ', async () => {
     const input =
       '<callout icon="💡">\nNote\n</callout>\n````java\ncode line one;\n\ncode line two;\n```\nafter\n';
 
     const output = await transformEnhancedMarkdown(input);
 
-    expect(output).toContain('code line one;');
-    expect(output).toContain('code line two;');
-    expect(output).toContain('after');
+    expect(output).toBe(
+      '> [!note]\n> Note\n\n```java\ncode line one;\n```\n\ncode line two;\n\n```\nafter\n```\n',
+    );
   });
 
-  it('開始フェンスと異なる文字種のフェンス行は閉じ候補として採用せず、本文を失わずに保持する', async () => {
+  it('開始フェンスと異なる文字種のフェンス行は閉じ候補にならず、他に候補がなければ修復せず元の構造を保つ', async () => {
     const input =
       '<callout icon="💡">\nNote\n</callout>\n```java\ncode line one;\n\ncode line two;\n~~~\nafter\n';
 
     const output = await transformEnhancedMarkdown(input);
 
-    expect(output).toContain('code line one;');
-    expect(output).toContain('code line two;');
-    expect(output).toContain('after');
+    expect(output).toBe(
+      '> [!note]\n> Note\n\n```java\ncode line one;\n```\n\ncode line two;\n\n```\nafter\n```\n',
+    );
   });
 
-  it('開始フェンスより深くインデントされたフェンス行は閉じ候補として採用せず、本文を失わずに保持する', async () => {
+  it('開始フェンスより深くインデントされたフェンス行は閉じ候補にならず、他に候補がなければ修復せず元の構造を保つ', async () => {
     const input =
       '<callout icon="💡">\nNote\n</callout>\n```java\ncode line one;\n\ncode line two;\n\t```\nafter\n';
 
     const output = await transformEnhancedMarkdown(input);
 
-    expect(output).toContain('code line one;');
-    expect(output).toContain('code line two;');
-    expect(output).toContain('after');
+    // タブインデント（実効幅4）は開始フェンス（幅0）を超えるため閉じ候補に
+    // ならない。著者が書いた "```" という文字列自体はエスケープされて残り、
+    // 失われない。
+    expect(output).toBe(
+      '> [!note]\n> Note\n\n```java\ncode line one;\n```\n\ncode line two;\n\\`\\`\\`\nafter\n',
+    );
   });
 
-  it('コード本文中に紛れた深くインデントされたフェンス風の行を閉じ候補にせず、その先の正しい閉じフェンスまでを本文として復元する', async () => {
-    // 本文中の "\t```" は閉じ候補の条件（開始フェンス以下のインデント）を
-    // 満たさないため読み飛ばし、インデントなしの "```" が閉じフェンスになる。
+  it('コード本文中に紛れた深くインデントされたフェンス風の行は読み飛ばし、その先の有効な閉じフェンスまでを本文とする', async () => {
     const input =
       '<callout icon="💡">\nNote\n</callout>\n```java\ncode line one;\n\n\t```\ncode line two;\n```\nafter\n';
 
     const output = await transformEnhancedMarkdown(input);
 
-    expect(output).toContain('code line one;');
-    expect(output).toContain('code line two;');
-    expect(output).toContain('after');
+    // 深インデントの "\t```" は閉じ候補にならないので読み飛ばし、
+    // インデントなしの "```" までが本文になる。本文に "```" を含むため
+    // stringifyは4連続バッククォートで囲む。
+    expect(output).toBe(
+      '> [!note]\n> Note\n\n````java\ncode line one;\n\n\t```\ncode line two;\n````\n\nafter\n',
+    );
   });
 
-  it('閉じフェンス候補が空行を挟んだ別の正常なコードブロックの一部である場合は、その候補を採用せず本文を失わずに保持する', async () => {
-    // 分断されたフェンスの後に、空行で区切られた独立した正常なコード
-    // ブロックが続く。この独立ブロックの開始フェンスを閉じ候補として
-    // 採用すると、両者の間の本文がcodeへ巻き込まれる。
+  it('閉じ候補にならないinfo string付きフェンスの先に有効な閉じフェンスがある場合、CommonMarkの解釈どおりそこまでを本文とする', async () => {
     const input =
       '<callout icon="💡">\nNote\n</callout>\n```java\ncode line one;\n\nplain paragraph text\n\n```js\nunrelated();\n```\nafter\n';
 
     const output = await transformEnhancedMarkdown(input);
 
-    expect(output).toContain('code line one;');
-    expect(output).toContain('plain paragraph text');
-    expect(output).toContain('unrelated();');
-    expect(output).toContain('after');
+    // "```js" はinfo string付きで閉じ候補にならないため、その先の "```" が
+    // 閉じフェンスになる。結果として間の段落と "```js" 行までが本文へ入るが、
+    // これは分断のない元のMarkdownをCommonMarkとして読んだ場合と同じ解釈で
+    // あり、文字列は1つも失われない。
+    expect(output).toBe(
+      '> [!note]\n> Note\n\n````java\ncode line one;\n\nplain paragraph text\n\n```js\nunrelated();\n````\n\nafter\n',
+    );
   });
 
-  // 以下は、拡張が消費する範囲（consumedEnd）が、呼び出し元で実際に
-  // スキップされる直接兄弟ノードの途中を指していないことの検査を固定する。
-  // 途中を指したまま採用すると、その兄弟が丸ごと捨てられて本文が失われる。
+  // 以下は、拡張が消費する範囲が呼び出し元で実際にスキップされる兄弟ノードの
+  // 途中を指していないことを固定する。途中を指したまま採用すると、その兄弟が
+  // 丸ごと捨てられて本文が失われる。
 
-  it('リスト内で分断されたフェンスを拡張する場合も、直接兄弟の途中を消費せず本文を保持する', async () => {
+  it('リスト項目内のcalloutが吸収した場合も、リスト外の閉じフェンスまでを本文とし後続を失わない', async () => {
     const input =
       '- 項目\n  <callout icon="💡">Note\n</callout>\n```java\ncode line one;\n\ncode line two;\n```\nafter\n';
 
     const output = await transformEnhancedMarkdown(input);
 
-    expect(output).toContain('code line one;');
-    expect(output).toContain('code line two;');
-    expect(output).toContain('after');
+    expect(output).toBe(
+      '- 項目\n  > [!note]\n  > Note\n\n```java\ncode line one;\n\ncode line two;\n```\n\nafter\n',
+    );
   });
 
-  it('blockquote内で分断されたフェンスを扱う場合も、直接兄弟の途中を消費せず本文を保持する', async () => {
+  it('blockquote内で分断されたフェンスを扱う場合も、blockquoteの範囲を越えて消費せず後続を失わない', async () => {
     const input =
       '> <callout icon="💡">Note\n> </callout>\n> ```java\n> code line one;\n>\n> code line two;\n> ```\nafter\n';
 
     const output = await transformEnhancedMarkdown(input);
 
-    expect(output).toContain('code line one;');
-    expect(output).toContain('code line two;');
-    expect(output).toContain('after');
+    expect(output).toBe(
+      '> > [!note]\n> > Note\n>\n> ```java\n> code line one;\n>\n> code line two;\n> ```\n\nafter\n',
+    );
   });
 
   it('分断されたフェンスが複数ある文書で、各拡張が他方の範囲や後続本文を二重に消費しない', async () => {
@@ -770,28 +776,31 @@ describe('transformEnhancedMarkdown', () => {
     // 各本文が1度ずつだけ出力される（拡張の二重消費・二重出力がない）
     expect(output.match(/between paragraph/gu)?.length).toBe(1);
     expect(output.match(/second code;/gu)?.length).toBe(1);
+    expect(output.match(/after/gu)?.length).toBe(1);
   });
 
-  it('CRLF改行の入力でも分断されたフェンスの閉じ候補を行単位で正しく判定し、本文を失わない', async () => {
+  it('CRLF改行の入力でも閉じ候補を行単位で正しく判定し、単一のcodeブロックへ復元する', async () => {
     const input =
       '<callout icon="💡">\r\nNote\r\n</callout>\r\n```java\r\ncode line one;\r\n\r\ncode line two;\r\n```\r\nafter\r\n';
 
     const output = await transformEnhancedMarkdown(input);
 
-    expect(output).toContain('code line one;');
-    expect(output).toContain('code line two;');
-    expect(output).toContain('after');
+    // コード本文は元のバイト列をそのまま保持するため、本文内の改行はCRLFの
+    // まま残る（code内を変更しないという不変条件を優先する）。
+    expect(output).toBe(
+      '> [!note]\n> Note\n\n```java\ncode line one;\r\n\r\ncode line two;\n```\n\nafter\n',
+    );
   });
 
-  it('4本バッククォートで開始したフェンスは、本文中の3本の行を閉じ候補にせず4本の行までを本文として復元する', async () => {
+  it('4本バッククォートで開始したフェンスは、本文中の3本の行を閉じ候補にせず4本の行までを本文とする', async () => {
     const input =
       '<callout icon="💡">\nNote\n</callout>\n````java\ncode line one;\n\n```\ncode line two;\n````\nafter\n';
 
     const output = await transformEnhancedMarkdown(input);
 
-    expect(output).toContain('code line one;');
-    expect(output).toContain('code line two;');
-    expect(output).toContain('after');
+    expect(output).toBe(
+      '> [!note]\n> Note\n\n````java\ncode line one;\n\n```\ncode line two;\n````\n\nafter\n',
+    );
   });
 
   it('チルダで開始したフェンスが分断された場合、同じチルダの閉じフェンスまでを単一のcodeブロックへ復元する', async () => {
@@ -800,10 +809,9 @@ describe('transformEnhancedMarkdown', () => {
 
     const output = await transformEnhancedMarkdown(input);
 
-    expect(output).toContain('code line one;');
-    expect(output).toContain('code line two;');
-    expect(output).toContain('after');
-    expect(output).not.toContain('\\~\\~\\~');
+    expect(output).toBe(
+      '> [!note]\n> Note\n\n```java\ncode line one;\n\ncode line two;\n```\n\nafter\n',
+    );
   });
 
   it('分断されたトップレベルコードフェンスの直後に別のcalloutが続いても、両方とも生タグを残さず正しく変換される', async () => {
