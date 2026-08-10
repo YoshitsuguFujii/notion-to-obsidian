@@ -19,6 +19,7 @@ import {
   stripPositionsDeep,
   validateProtectedRanges,
   type ProtectedRange,
+  type UnterminatedFenceStart,
 } from './broken-code-fence.js';
 
 interface Range {
@@ -686,6 +687,11 @@ interface TrailingExtensionContext {
   trailingStart: number;
   fullSourceText: string;
   protectedRanges: readonly ProtectedRange[];
+  // 拡張が消費する範囲（絶対offset）を、呼び出し元が実際に破棄する兄弟
+  // ノードの境界へ丸める。呼び出し元だけが「どのchildren配列のどこから
+  // 捨てるか」を知っているため、この判断はそちらに委ねる。undefinedなら
+  // 拡張を採用しない（fail-closed）。
+  alignConsumedEnd: (consumedEnd: number) => number | undefined;
 }
 
 interface TrailingExpansionResult {
@@ -697,7 +703,7 @@ interface TrailingExpansionResult {
 }
 
 function tryExtendTrailingAcrossBoundary(
-  fragmentChildren: readonly RootContent[],
+  unterminated: UnterminatedFenceStart,
   trailing: string,
   extension: TrailingExtensionContext,
 ): { fragment: Root; consumedEnd: number } | undefined {
@@ -709,8 +715,6 @@ function tryExtendTrailingAcrossBoundary(
   // 倒す。
   if (!extension.fullSourceText.startsWith(trailing, extension.trailingStart))
     return undefined;
-  const unterminated = findUnterminatedFenceStart(fragmentChildren, trailing);
-  if (unterminated === undefined) return undefined;
   const openFenceLineAbsoluteStart =
     extension.trailingStart + unterminated.startOffset;
   const boundaryEnd = extension.trailingStart + trailing.length;
@@ -721,9 +725,16 @@ function tryExtendTrailingAcrossBoundary(
     extension.protectedRanges,
   );
   if (extendedEnd === undefined || extendedEnd <= boundaryEnd) return undefined;
+  // 閉じフェンス行の終端は、元文書のAST上では兄弟ノードの途中を指すことが
+  // 多い（閉じフェンス行自身が、その後続本文を巻き込んだノードの一部として
+  // parseされるため）。呼び出し元は兄弟ノード単位でしか破棄できないので、
+  // 消費終端をその兄弟の境界まで丸めてから切り出す。丸めた範囲は再parse
+  // されるため、巻き込まれていた後続本文も失われない。
+  const alignedEnd = extension.alignConsumedEnd(extendedEnd);
+  if (alignedEnd === undefined || alignedEnd <= boundaryEnd) return undefined;
   const extendedTrailing = extension.fullSourceText.slice(
     extension.trailingStart,
-    extendedEnd,
+    alignedEnd,
   );
   try {
     const extendedFragment = unified()
@@ -740,7 +751,8 @@ function tryExtendTrailingAcrossBoundary(
       extendedProtectedRanges,
     );
     // 拡張後もなお未解決な場合は、過剰に消費するより安全側に倒し
-    // 拡張を採用しない（既存のfail-closedへフォールバックする）。
+    // 拡張を採用しない（既存のfail-closedへフォールバックする）。変換で
+    // 解決するケースもあるため、判定はtransformParentの後に行う。
     if (
       findUnterminatedFenceStart(
         extendedFragment.children,
@@ -748,7 +760,7 @@ function tryExtendTrailingAcrossBoundary(
       ) !== undefined
     )
       return undefined;
-    return { fragment: extendedFragment, consumedEnd: extendedEnd };
+    return { fragment: extendedFragment, consumedEnd: alignedEnd };
   } catch {
     return undefined;
   }
@@ -768,19 +780,47 @@ function expandTrailingHtmlFragment(
       collectCollapsedCodeRangesDeep(trailingFragment, trailing),
       trailing.length,
     );
+    // 未終端フェンスの検出はtransformParentの前後で行う。どちらか一方では
+    // 取りこぼす種類があるため。
+    // - 変換前にしか見えないもの: 多段吸収（trailingの末尾がさらに後続を
+    //   吸収した別のcalloutになる形）でhtmlノードの中に残っている未終端
+    //   フェンス。変換後はcalloutへ置き換わりpositionも除去される。
+    // - 変換後にしか見えないもの: transformParentが冒頭で適用する
+    //   repairBrokenCodeFencesによって形が確定するリスト内の崩壊フェンス。
+    const unterminatedBeforeTransform =
+      extension === undefined
+        ? undefined
+        : findUnterminatedFenceStart(trailingFragment.children, trailing);
     // transformParentは内部で先頭にrepairBrokenCodeFencesを適用するため、
     // ここで個別に呼ぶと二重適用になり誤修復の原因になる（実データで
     // 確認済み：二重適用時に崩壊コードフェンスが未修復のまま残った）。
     transformParent(trailingFragment, trailing, trailingProtectedRanges);
-
-    const extended =
+    const unterminatedAfterTransform =
       extension === undefined
         ? undefined
-        : tryExtendTrailingAcrossBoundary(
-            trailingFragment.children,
-            trailing,
-            extension,
-          );
+        : findUnterminatedFenceStart(trailingFragment.children, trailing);
+    // 検出位置が異なれば両方を順に試す。片方が拡張に失敗しても、もう一方が
+    // 対応する閉じフェンスへ到達できることがある。
+    const candidates = [
+      unterminatedBeforeTransform,
+      unterminatedAfterTransform,
+    ].filter(
+      (candidate, candidateIndex, all): candidate is UnterminatedFenceStart =>
+        candidate !== undefined &&
+        all.findIndex(
+          (other) => other?.startOffset === candidate.startOffset,
+        ) === candidateIndex,
+    );
+    let extended: { fragment: Root; consumedEnd: number } | undefined;
+    if (extension !== undefined)
+      for (const candidate of candidates) {
+        extended = tryExtendTrailingAcrossBoundary(
+          candidate,
+          trailing,
+          extension,
+        );
+        if (extended !== undefined) break;
+      }
     const resultFragment = extended?.fragment ?? trailingFragment;
     for (const node of resultFragment.children) {
       restoreUnderscoreTagsDeep(node);
@@ -801,23 +841,60 @@ function expandTrailingHtmlFragment(
   }
 }
 
-// expandTrailingHtmlFragmentがtrailingの「元の境界」を超えて消費した
-// 場合、呼び出し元は消費終端（絶対offset）より前方に位置する後続の
-// 兄弟ノードを、二重に出力しないようスキップする
-// （repairBrokenCodeFencesの`index = cursor + 1`と同じ考え方）。
-function skipConsumedSiblings(
+// 拡張が`consumedEnd`（絶対offset）まで消費したとき、`fromIndex`以降で
+// 消費範囲に重なる兄弟ノードをすべて飲み込む位置まで終端を丸め、
+// 「丸めた終端」と「次の未消費index」を返す。
+//
+// 丸めが必要なのは、閉じフェンス行の終端が元文書のAST上では兄弟ノードの
+// 途中を指すことが多いため。閉じフェンス行はその後続本文を巻き込んだ
+// 1つのノードとしてparseされる（フェンス分断の産物）ので、その途中で
+// 切ると呼び出し元がノードごと破棄して後続本文を失う。ノード境界まで
+// 丸めておけば、巻き込まれていた本文も拡張後の再parse対象に入る。
+//
+// 位置情報を持たない兄弟はundefinedを返して拡張自体を見送る。
+// stripPositionsDeepがpositionを除去したノードが同じ配列に混ざる経路が
+// 実在し、そのノードが消費範囲に重なるかを判定できない以上、安全と
+// 証明できないため（fail-closed）。
+//
+// 採用前の丸め（TrailingExtensionContext.alignConsumedEnd）と採用後の
+// スキップ位置の算出を同じ関数で行い、両者が乖離しないようにする。
+// `consumedEnd`と兄弟の`position`は、いずれも同じ元文書（sourceText）を
+// 基準にした絶対offsetでなければならない。
+interface ConsumedSiblingRange {
+  alignedEnd: number;
+  nextIndex: number;
+}
+
+function alignConsumedSiblings(
+  children: readonly RootContent[],
+  fromIndex: number,
+  consumedEnd: number,
+): ConsumedSiblingRange | undefined {
+  let alignedEnd = consumedEnd;
+  let index = fromIndex;
+  while (index < children.length) {
+    const position = children[index]?.position;
+    const start = position?.start.offset;
+    if (start === undefined) return undefined;
+    if (start >= alignedEnd) break;
+    const end = position?.end.offset;
+    if (end === undefined) return undefined;
+    if (end > alignedEnd) alignedEnd = end;
+    index += 1;
+  }
+  return { alignedEnd, nextIndex: index };
+}
+
+function nextIndexAfterConsumed(
   children: readonly RootContent[],
   fromIndex: number,
   consumedEnd: number | undefined,
 ): number {
   if (consumedEnd === undefined) return fromIndex;
-  let index = fromIndex;
-  while (index < children.length) {
-    const start = children[index]?.position?.start.offset;
-    if (start === undefined || start >= consumedEnd) break;
-    index += 1;
-  }
-  return index;
+  return (
+    alignConsumedSiblings(children, fromIndex, consumedEnd)?.nextIndex ??
+    fromIndex
+  );
 }
 
 function inlineParagraph(children: readonly PhrasingContent[]): RootContent[] {
@@ -1373,15 +1450,19 @@ function joinSplitCallouts(
         // 未検出のまま残る欠陥が実データで確認された。
         let nextIndex = index + 2;
         if (trailing.length > 0) {
+          const fromIndex = nextIndex;
           const expansion = expandTrailingHtmlFragment(trailing, {
             trailingStart: closeRange.trailingStart,
             fullSourceText: sourceText,
             protectedRanges,
+            alignConsumedEnd: (consumedEnd) =>
+              alignConsumedSiblings(children, fromIndex, consumedEnd)
+                ?.alignedEnd,
           });
           result.push(...expansion.nodes);
-          nextIndex = skipConsumedSiblings(
+          nextIndex = nextIndexAfterConsumed(
             children,
-            nextIndex,
+            fromIndex,
             expansion.consumedEnd,
           );
         }
@@ -1429,6 +1510,7 @@ function joinSplitCallouts(
     // 確認された。
     let nextIndex = index + 2;
     if (trailing.length > 0) {
+      const fromIndex = nextIndex;
       const expansion = expandTrailingHtmlFragment(
         trailing,
         trailingRange !== undefined
@@ -1436,13 +1518,16 @@ function joinSplitCallouts(
               trailingStart: trailingRange.trailingStart,
               fullSourceText: sourceText,
               protectedRanges,
+              alignConsumedEnd: (consumedEnd) =>
+                alignConsumedSiblings(children, fromIndex, consumedEnd)
+                  ?.alignedEnd,
             }
           : undefined,
       );
       result.push(...expansion.nodes);
-      nextIndex = skipConsumedSiblings(
+      nextIndex = nextIndexAfterConsumed(
         children,
-        nextIndex,
+        fromIndex,
         expansion.consumedEnd,
       );
     }
@@ -1468,18 +1553,19 @@ function transformParent(
     protectedRanges,
   );
   const transformed: RootContent[] = [];
-  // HTML fragment/root境界をまたぐ崩壊コードフェンスに対するtrailing拡張が
+  // HTML fragment/root境界をまたぐフェンス分断に対するtrailing拡張が
   // trailingの「元の境界」を超えて後続の兄弟ノードを消費した場合、
-  // その消費終端（絶対offset）より前方に位置する後続の
-  // 兄弟ノードを二重に出力しないようスキップする。
-  let skipUntilOffset: number | undefined;
-  for (const child of parent.children as RootContent[]) {
-    if (skipUntilOffset !== undefined) {
-      const start = child.position?.start.offset;
-      if (start === undefined || start >= skipUntilOffset)
-        skipUntilOffset = undefined;
-      else continue;
-    }
+  // 消費済みの兄弟を二重に出力しないよう読み飛ばす。読み飛ばし先の
+  // indexはnextIndexAfterConsumedが決めるため、兄弟のindexを正確に扱える
+  // indexベースのループにする（拡張の採否判定にも同じ関数を使い、判定と
+  // スキップが乖離しないようにする）。
+  const siblings = parent.children as RootContent[];
+  let childIndex = 0;
+  while (childIndex < siblings.length) {
+    const child = siblings[childIndex]!;
+    // 既定では次の兄弟へ進む。拡張が兄弟を消費した場合のみ、下の分岐が
+    // この値を書き換える。
+    let nextChildIndex = childIndex + 1;
     if (child.type === 'paragraph') {
       transformed.push(
         ...prepareInlineExpansionNodes(
@@ -1488,10 +1574,14 @@ function transformParent(
           protectedRanges,
         ),
       );
+      childIndex = nextChildIndex;
       continue;
     }
     if (child.type === 'html') {
-      if (isTableOfContentsMarkdown(child.value)) continue;
+      if (isTableOfContentsMarkdown(child.value)) {
+        childIndex = nextChildIndex;
+        continue;
+      }
       const childStart = child.position?.start.offset;
       const calloutExpansion = knownTagExpansion(
         child.value,
@@ -1509,6 +1599,7 @@ function transformParent(
             formatCallout(openingTag, calloutExpansion.body),
           ),
         });
+        const fromIndex = childIndex + 1;
         const expansion = expandTrailingHtmlFragment(
           calloutExpansion.trailing,
           calloutExpansion.trailingStart === undefined
@@ -1517,10 +1608,18 @@ function transformParent(
                 trailingStart: calloutExpansion.trailingStart,
                 fullSourceText: sourceText,
                 protectedRanges,
+                alignConsumedEnd: (consumedEnd) =>
+                  alignConsumedSiblings(siblings, fromIndex, consumedEnd)
+                    ?.alignedEnd,
               },
         );
         transformed.push(...expansion.nodes);
-        skipUntilOffset = expansion.consumedEnd;
+        nextChildIndex = nextIndexAfterConsumed(
+          siblings,
+          fromIndex,
+          expansion.consumedEnd,
+        );
+        childIndex = nextChildIndex;
         continue;
       }
       const columns = columnsMarkdown(child.value);
@@ -1531,6 +1630,7 @@ function transformParent(
           .parse(columns);
         for (const node of fragment.children) restoreUnderscoreTagsDeep(node);
         transformed.push(...fragment.children);
+        childIndex = nextChildIndex;
         continue;
       }
       const table = tableMarkdown(child.value);
@@ -1538,6 +1638,7 @@ function transformParent(
         const fragment = unified().use(remarkParse).use(remarkGfm).parse(table);
         for (const node of fragment.children) restoreUnderscoreTagsDeep(node);
         transformed.push(...fragment.children);
+        childIndex = nextChildIndex;
         continue;
       }
       const syncedBlock = syncedBlockTagNames
@@ -1558,6 +1659,7 @@ function transformParent(
         transformParent(fragment, syncedBlock.body, []);
         for (const node of fragment.children) restoreUnderscoreTagsDeep(node);
         transformed.push(...fragment.children);
+        const fromIndex = childIndex + 1;
         const expansion = expandTrailingHtmlFragment(
           syncedBlock.trailing,
           syncedBlock.trailingStart === undefined
@@ -1566,22 +1668,32 @@ function transformParent(
                 trailingStart: syncedBlock.trailingStart,
                 fullSourceText: sourceText,
                 protectedRanges,
+                alignConsumedEnd: (consumedEnd) =>
+                  alignConsumedSiblings(siblings, fromIndex, consumedEnd)
+                    ?.alignedEnd,
               },
         );
         transformed.push(...expansion.nodes);
-        skipUntilOffset = expansion.consumedEnd;
+        nextChildIndex = nextIndexAfterConsumed(
+          siblings,
+          fromIndex,
+          expansion.consumedEnd,
+        );
+        childIndex = nextChildIndex;
         continue;
       }
       transformed.push({
         ...child,
         value: restoreKnownUnderscoreTags(child.value),
       });
+      childIndex = nextChildIndex;
       continue;
     }
     if ('children' in child && Array.isArray(child.children)) {
       transformParent(child, sourceText, protectedRanges);
     }
     transformed.push(child);
+    childIndex = nextChildIndex;
   }
   parent.children = transformed;
 }

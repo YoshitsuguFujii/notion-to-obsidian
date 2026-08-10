@@ -439,6 +439,373 @@ describe('transformEnhancedMarkdown', () => {
     expect(output).toContain('After');
   });
 
+  // 以下5件は、実Notion Markdown APIから取得した生Markdownの該当箇所を
+  // 最小抜粋したもの。コードフェンス部分（開始フェンス・コード本文・
+  // 閉じフェンス）は実データをそのまま保持し、吸収元calloutの本文だけを
+  // 短縮している。コード本文中の「空白のみの行」「行末スペース」は
+  // CommonMarkのHTMLブロック(type 7)吸収を終端させる当事者なので、
+  // 1文字も変えてはならない。合成フィクスチャ（3スペースインデント等）は
+  // 実データの挙動を再現できず修正が3度空振りしたため、以後この形式で固定する。
+
+  it('コード本文が空行で始まる場合、callout吸収で分断されたフェンスが本文を失わず単一のcodeブロックへ復元される', async () => {
+    // 開始フェンス行の直後が空行のため、吸収は開始フェンス行までで終端する。
+    const input =
+      '<callout icon="💡" color="gray_bg">\n' +
+      '\tObserverパターンでは、オブジェクト間の**1対多の依存関係**が定義されている。\n' +
+      '</callout>\n' +
+      '## スターバズのコードを書く<br>Beverageクラスは変更する必要がない\n' +
+      '```java\n' +
+      '\n' +
+      'public abstract class Beverage{\n' +
+      '  String description = "不明な飲み物";\n' +
+      '  \n' +
+      '  public abstract double cost();\n' +
+      '}\n' +
+      '```\n' +
+      'デコレータ用の抽象クラス\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe(
+      '> [!note]\n' +
+        '> Observerパターンでは、オブジェクト間の**1対多の依存関係**が定義されている。\n' +
+        '\n' +
+        '## スターバズのコードを書く<br>Beverageクラスは変更する必要がない\n' +
+        '\n' +
+        '```java\n' +
+        '\n' +
+        'public abstract class Beverage{\n' +
+        '  String description = "不明な飲み物";\n' +
+        '  \n' +
+        '  public abstract double cost();\n' +
+        '}\n' +
+        '```\n' +
+        '\n' +
+        'デコレータ用の抽象クラス\n',
+    );
+  });
+
+  it('コード本文中の空白のみの行で吸収が終端する場合、フェンスが本文の途中で分断されても単一のcodeブロックへ復元される', async () => {
+    // 吸収はコード本文2行目の直後（空白2文字のみの行）で終端する。
+    const input =
+      '<callout icon="💡" color="gray_bg">\n' +
+      '\tFactory Methodパターンはオブジェクトを作成するためのインターフェイスを定義する\n' +
+      '</callout>\n' +
+      '# 5章 Singletonパターン\n' +
+      'Singletonパターンはグローバルなアクセスポイントを提供する。\n' +
+      '```java\n' +
+      'public class Singltone {\n' +
+      '  private static Singleton uniqueInstance;\n' +
+      '  \n' +
+      '  // 便利なメソッドを定義\n' +
+      '}\n' +
+      '```\n' +
+      '## Singletonパターンの定義\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe(
+      '> [!note]\n' +
+        '> Factory Methodパターンはオブジェクトを作成するためのインターフェイスを定義する\n' +
+        '\n' +
+        '# 5章 Singletonパターン\n' +
+        '\n' +
+        'Singletonパターンはグローバルなアクセスポイントを提供する。\n' +
+        '\n' +
+        '```java\n' +
+        'public class Singltone {\n' +
+        '  private static Singleton uniqueInstance;\n' +
+        '  \n' +
+        '  // 便利なメソッドを定義\n' +
+        '}\n' +
+        '```\n' +
+        '\n' +
+        '## Singletonパターンの定義\n',
+    );
+  });
+
+  it('コード本文中の完全な空行で吸収が終端し、閉じフェンスの直後に別のcalloutが続く場合も両方とも正しく変換される', async () => {
+    const input =
+      '<callout icon="💡" color="gray_bg">\n' +
+      '\tCommandパターンはリクエストをオブジェクトとしてカプセル化する\n' +
+      '</callout>\n' +
+      '### リモコンを試す\n' +
+      'コンストラクタで最初にすべてのslotをうめるNoCommandはなに？\n' +
+      '```java\n' +
+      '// NoCommandがない場合(存在確認が必要)\n' +
+      'public void onButtonWasPushed(int slot){\n' +
+      '}\n' +
+      '\n' +
+      '// でもそう書きたくないのでNoCommand実装\n' +
+      'public class NoCommand implements Command {\n' +
+      '}\n' +
+      '```\n' +
+      '<callout icon="💡" color="gray_bg">\n' +
+      '\t**パターン特別賞**\n' +
+      '</callout>\n' +
+      '### 本格的なコーディング\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe(
+      '> [!note]\n' +
+        '> Commandパターンはリクエストをオブジェクトとしてカプセル化する\n' +
+        '\n' +
+        '### リモコンを試す\n' +
+        '\n' +
+        'コンストラクタで最初にすべてのslotをうめるNoCommandはなに？\n' +
+        '\n' +
+        '```java\n' +
+        '// NoCommandがない場合(存在確認が必要)\n' +
+        'public void onButtonWasPushed(int slot){\n' +
+        '}\n' +
+        '\n' +
+        '// でもそう書きたくないのでNoCommand実装\n' +
+        'public class NoCommand implements Command {\n' +
+        '}\n' +
+        '```\n' +
+        '\n' +
+        '> [!note]\n' +
+        '> **パターン特別賞**\n' +
+        '\n' +
+        '### 本格的なコーディング\n',
+    );
+  });
+
+  it('コード本文に行末スペースを含む行があっても、分断されたフェンスが行末スペースを保ったまま単一のcodeブロックへ復元される', async () => {
+    const input =
+      '<callout icon="💡" color="gray_bg">\n' +
+      '\tIteratorパターンは集約オブジェクトの要素に順にアクセスする方法を提供する\n' +
+      '</callout>\n' +
+      '### イテレータを使ってDinnerMenuを書き直す\n' +
+      '```java\n' +
+      'public class DinerMenu {\n' +
+      '  public MenuItem[] getMenuItems(){\n' +
+      '    return menuItems; \n' +
+      '  }\n' +
+      '  \n' +
+      '  public Iterator createIterator(){\n' +
+      '  }\n' +
+      '}\n' +
+      '```\n' +
+      '### 現在の設計を見直す\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe(
+      '> [!note]\n' +
+        '> Iteratorパターンは集約オブジェクトの要素に順にアクセスする方法を提供する\n' +
+        '\n' +
+        '### イテレータを使ってDinnerMenuを書き直す\n' +
+        '\n' +
+        '```java\n' +
+        'public class DinerMenu {\n' +
+        '  public MenuItem[] getMenuItems(){\n' +
+        '    return menuItems; \n' +
+        '  }\n' +
+        '  \n' +
+        '  public Iterator createIterator(){\n' +
+        '  }\n' +
+        '}\n' +
+        '```\n' +
+        '\n' +
+        '### 現在の設計を見直す\n',
+    );
+  });
+
+  it('synced_blockの吸収がリスト内のタブインデントされたコードフェンスを本文の途中で分断しても単一のcodeブロックへ復元される', async () => {
+    const input =
+      '<synced_block url="https://example.invalid/block">\n' +
+      '\t<callout icon="💡" color="gray_bg">\n' +
+      '\t\t継承に伴う負担を負うことなく再利用のメリットを享受できます\n' +
+      '\t</callout>\n' +
+      '</synced_block>\n' +
+      '## カモの振る舞いを統合する\n' +
+      '1. DuckクラスにFlyBehavior型のインスタンス変数を追加する。\n' +
+      '2. Duckクラスのfly()をperformFly()に置き換える。\n' +
+      '\t```plain text\n' +
+      'public abstract class Duck{\n' +
+      '  QuackBehabior quackBehavior;\n' +
+      '  \n' +
+      '  public void performQuack(){\n' +
+      '  }\n' +
+      '}\n' +
+      '\t```\n' +
+      '大切なのはそのオブジェクトがquack()の実行方法をしっているということだけ。\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    // コード本文が単一のcodeブロックへ収まり、エスケープされたフェンス記号
+    // （分断の痕跡）が残らず、後続本文も独立した段落として保持される。
+    expect(output).not.toContain('\\`\\`\\`');
+    expect(output.match(/```/gu)?.length).toBe(2);
+    expect(output).toContain('public abstract class Duck{');
+    expect(output).toContain('  QuackBehabior quackBehavior;');
+    expect(output).toContain('  public void performQuack(){');
+    expect(output).toContain(
+      '大切なのはそのオブジェクトがquack()の実行方法をしっているということだけ。',
+    );
+    expect(output).not.toContain('<synced_block');
+    expect(output).not.toContain('<callout');
+  });
+
+  // 以下は、分断されたフェンスの閉じ候補を元文書側で探す際に、
+  // CommonMarkの閉じフェンス条件を満たさない行を誤って採用しないことを
+  // 固定する。誤採用するとコード本文の途中で切り取られ、以降の本文が
+  // codeブロックへ巻き込まれる（安全不変条件8に抵触する）。
+  // いずれのケースも期待する振る舞いは「修復しない（fail-closed）」であり、
+  // 本文が1行も失われないことを検証する。
+
+  it('info string付きのフェンス行は閉じ候補として採用せず、本文を失わずに保持する', async () => {
+    const input =
+      '<callout icon="💡">\nNote\n</callout>\n```java\ncode line one;\n\ncode line two;\n```js\nafter\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('code line one;');
+    expect(output).toContain('code line two;');
+    expect(output).toContain('after');
+  });
+
+  it('開始フェンスより短いmarkerの行は閉じ候補として採用せず、本文を失わずに保持する', async () => {
+    const input =
+      '<callout icon="💡">\nNote\n</callout>\n````java\ncode line one;\n\ncode line two;\n```\nafter\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('code line one;');
+    expect(output).toContain('code line two;');
+    expect(output).toContain('after');
+  });
+
+  it('開始フェンスと異なる文字種のフェンス行は閉じ候補として採用せず、本文を失わずに保持する', async () => {
+    const input =
+      '<callout icon="💡">\nNote\n</callout>\n```java\ncode line one;\n\ncode line two;\n~~~\nafter\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('code line one;');
+    expect(output).toContain('code line two;');
+    expect(output).toContain('after');
+  });
+
+  it('開始フェンスより深くインデントされたフェンス行は閉じ候補として採用せず、本文を失わずに保持する', async () => {
+    const input =
+      '<callout icon="💡">\nNote\n</callout>\n```java\ncode line one;\n\ncode line two;\n\t```\nafter\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('code line one;');
+    expect(output).toContain('code line two;');
+    expect(output).toContain('after');
+  });
+
+  it('コード本文中に紛れた深くインデントされたフェンス風の行を閉じ候補にせず、その先の正しい閉じフェンスまでを本文として復元する', async () => {
+    // 本文中の "\t```" は閉じ候補の条件（開始フェンス以下のインデント）を
+    // 満たさないため読み飛ばし、インデントなしの "```" が閉じフェンスになる。
+    const input =
+      '<callout icon="💡">\nNote\n</callout>\n```java\ncode line one;\n\n\t```\ncode line two;\n```\nafter\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('code line one;');
+    expect(output).toContain('code line two;');
+    expect(output).toContain('after');
+  });
+
+  it('閉じフェンス候補が空行を挟んだ別の正常なコードブロックの一部である場合は、その候補を採用せず本文を失わずに保持する', async () => {
+    // 分断されたフェンスの後に、空行で区切られた独立した正常なコード
+    // ブロックが続く。この独立ブロックの開始フェンスを閉じ候補として
+    // 採用すると、両者の間の本文がcodeへ巻き込まれる。
+    const input =
+      '<callout icon="💡">\nNote\n</callout>\n```java\ncode line one;\n\nplain paragraph text\n\n```js\nunrelated();\n```\nafter\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('code line one;');
+    expect(output).toContain('plain paragraph text');
+    expect(output).toContain('unrelated();');
+    expect(output).toContain('after');
+  });
+
+  // 以下は、拡張が消費する範囲（consumedEnd）が、呼び出し元で実際に
+  // スキップされる直接兄弟ノードの途中を指していないことの検査を固定する。
+  // 途中を指したまま採用すると、その兄弟が丸ごと捨てられて本文が失われる。
+
+  it('リスト内で分断されたフェンスを拡張する場合も、直接兄弟の途中を消費せず本文を保持する', async () => {
+    const input =
+      '- 項目\n  <callout icon="💡">Note\n</callout>\n```java\ncode line one;\n\ncode line two;\n```\nafter\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('code line one;');
+    expect(output).toContain('code line two;');
+    expect(output).toContain('after');
+  });
+
+  it('blockquote内で分断されたフェンスを扱う場合も、直接兄弟の途中を消費せず本文を保持する', async () => {
+    const input =
+      '> <callout icon="💡">Note\n> </callout>\n> ```java\n> code line one;\n>\n> code line two;\n> ```\nafter\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('code line one;');
+    expect(output).toContain('code line two;');
+    expect(output).toContain('after');
+  });
+
+  it('分断されたフェンスが複数ある文書で、各拡張が他方の範囲や後続本文を二重に消費しない', async () => {
+    const input =
+      '<callout icon="💡">First\n</callout>\n```java\nfirst code;\n\nfirst tail;\n```\nbetween paragraph\n' +
+      '<callout icon="💡">Second\n</callout>\n```java\nsecond code;\n\nsecond tail;\n```\nafter\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('first code;');
+    expect(output).toContain('first tail;');
+    expect(output).toContain('between paragraph');
+    expect(output).toContain('second code;');
+    expect(output).toContain('second tail;');
+    expect(output).toContain('after');
+    // 各本文が1度ずつだけ出力される（拡張の二重消費・二重出力がない）
+    expect(output.match(/between paragraph/gu)?.length).toBe(1);
+    expect(output.match(/second code;/gu)?.length).toBe(1);
+  });
+
+  it('CRLF改行の入力でも分断されたフェンスの閉じ候補を行単位で正しく判定し、本文を失わない', async () => {
+    const input =
+      '<callout icon="💡">\r\nNote\r\n</callout>\r\n```java\r\ncode line one;\r\n\r\ncode line two;\r\n```\r\nafter\r\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('code line one;');
+    expect(output).toContain('code line two;');
+    expect(output).toContain('after');
+  });
+
+  it('4本バッククォートで開始したフェンスは、本文中の3本の行を閉じ候補にせず4本の行までを本文として復元する', async () => {
+    const input =
+      '<callout icon="💡">\nNote\n</callout>\n````java\ncode line one;\n\n```\ncode line two;\n````\nafter\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('code line one;');
+    expect(output).toContain('code line two;');
+    expect(output).toContain('after');
+  });
+
+  it('チルダで開始したフェンスが分断された場合、同じチルダの閉じフェンスまでを単一のcodeブロックへ復元する', async () => {
+    const input =
+      '<callout icon="💡">\nNote\n</callout>\n~~~java\ncode line one;\n\ncode line two;\n~~~\nafter\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('code line one;');
+    expect(output).toContain('code line two;');
+    expect(output).toContain('after');
+    expect(output).not.toContain('\\~\\~\\~');
+  });
+
   it('分断されたトップレベルコードフェンスの直後に別のcalloutが続いても、両方とも生タグを残さず正しく変換される', async () => {
     // 実データ（Singleton/Commandパターン）で確認された症状: コード
     // フェンスの分裂に加え、直後のcalloutタグ自体も未変換の生文字列の
@@ -469,26 +836,20 @@ describe('transformEnhancedMarkdown', () => {
     );
   });
 
-  it('拡張スキャンで見つかった閉じ候補が後続本文をparagraph途中に吸収する形の場合、兄弟ノードの途中で切り取ることによる情報損失を避けて安全側で未修復のまま保持する', async () => {
+  it('閉じフェンス行が後続本文を巻き込んだノードの途中にある場合、そのノード境界まで消費して修復し後続本文も独立した段落として保持する', async () => {
     const input =
       '<synced_block url="a">\n<callout>Note</callout>\n</synced_block>\n1. more\n\t```plain text\npublic abstract class Duck{\n\n}\n\t```\nafter fence text.\n';
 
     const output = await transformEnhancedMarkdown(input);
 
-    // 拡張終端の候補（confirmedRange.end＝閉じフェンス行の行末）は、
-    // 元文書の真の構造ではparagraphの内部（after fence text.を含む
-    // より大きなparagraphの途中）を指しており、トップレベルのノード
-    // 境界とは一致しない。Phase 17で、独立parseで求めた拡張終端候補が
-    // 元文書全体の再parse結果とも一致するトップレベルノード境界である
-    // ことを二重に確認するガード（isConfirmedTopLevelBoundary）を追加し、
-    // このような真の境界と一致しない候補を採用しないようにした
-    // （offset0限定だったPhase16の安全側判定と同じ結果を維持しつつ、
-    // 独自のconfirmedRange.end基準では見抜けなかった空行区切りの
-    // ケースだけを新たに正しく拾えるようにする）。修復前と同じ
-    // fail-closedの出力になり、"after fence text."を含む本文が
-    // ノードごと失われないことを確認する。
+    // 閉じフェンス行（"\t```"）は、元文書のASTでは直後の
+    // "after fence text." を巻き込んだ1つのノードとしてparseされるため、
+    // 閉じフェンス行の終端で切ると呼び出し元がそのノードごと破棄して
+    // 後続本文を失う。消費終端を兄弟ノードの境界まで丸めることで、
+    // 巻き込まれていた本文も再parse対象に入り、コードブロックの外の
+    // 独立した段落として復元される。
     expect(output).toBe(
-      '> [!note]\n> Note\n\n1. more\n   ```plain text\n   ```\n\npublic abstract class Duck{\n\n}\n\\`\\`\\`\nafter fence text.\n',
+      '> [!note]\n> Note\n\n1. more\n   ```plain text\n   public abstract class Duck{\n\n   }\n   ```\n\nafter fence text.\n',
     );
   });
 
