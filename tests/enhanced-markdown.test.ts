@@ -723,6 +723,54 @@ describe('transformEnhancedMarkdown', () => {
     expect(output).not.toContain('<callout');
   });
 
+  // 以下2件は、リストの外でタブインデントされた開始フェンスが吸収で分断される形。
+  // この形は現時点では修復できず fail-closed になる（design.md 参照）。
+  // 修復できないこと自体は許容するが、そのときに本文を失わないことは固定する。
+
+  it('既知タグの吸収を経ていない通常のインデントコードブロックは、同じ形をしていても修復しない', async () => {
+    // 「info string付きのフェンス風の開始行 → 段落 → info stringなしのフェンス風行」
+    // という形は、著者が意図して書いたインデントコードブロックでも偶然成立しうる。
+    // 修復してよいのは既知タグの吸収が確認できた範囲だけであり、それ以外は
+    // 元の構造を保つ（誤修復はfail-closedより悪い）。
+    const input =
+      '導入の段落。\n' +
+      '\n' +
+      '\t```plain text\n' +
+      '\n' +
+      '段落として書かれた本文\n' +
+      '\n' +
+      '\t```\n' +
+      '\n' +
+      '後続本文\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    // 修復されないので、著者が書いた文字列がそのまま残る。
+    expect(output).toContain('段落として書かれた本文');
+    expect(output).toContain('後続本文');
+    expect(output).not.toContain('```plain text\n段落として書かれた本文');
+  });
+
+  it('リストの外でタブインデントされた開始フェンスでも、閉じフェンスがどこにも無ければ修復せず本文を失わない', async () => {
+    const input =
+      '<synced_block url="https://example.invalid/block">\n' +
+      '</synced_block>\n' +
+      '\t```plain text\n' +
+      'public abstract class Duck{\n' +
+      '  QuackBehabior quackBehavior;\n' +
+      '  \n' +
+      '  public void performQuack(){\n' +
+      '  }\n' +
+      '}\n' +
+      '後続本文\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('public abstract class Duck{');
+    expect(output).toContain('QuackBehabior quackBehavior;');
+    expect(output).toContain('後続本文');
+  });
+
   it('リストが先行してcalloutが飲み込まれた形でも、閉じフェンスがどこにも無ければ修復せず、コード本文の文字列を失わない', async () => {
     const input =
       '- 新しいオブザーバーをいつでも追加できる。\n' +
