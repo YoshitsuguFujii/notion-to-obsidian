@@ -215,12 +215,24 @@ function findTrailingBrokenCodeStart(
 // 改行、終了側の改行とインデント）だけを取り除き、コード本文を取り出す。
 // 崩壊時に生じていた本文行の元のインデント・空行は、正規化・trimせず
 // そのまま保持する。
+// コード本文の起点は、開始ノードの終端ではなく開始フェンス「行」の終端で
+// 求める。indented codeとしてparseされた開始ノードは、直後に続くインデント
+// された本文行まで1つのノードへまとめてしまうため、ノード終端を起点にすると
+// 取り込まれた本文行が復元結果から丸ごと落ちる。行末で切れば、開始ノードが
+// 単独行の場合（リスト内の崩壊フェンス）と結果は変わらない。
+function fenceLineEndOf(sourceText: string, node: Code): number | undefined {
+  const start = offsetOf(node, 'start');
+  if (start === undefined) return undefined;
+  const newlineIndex = sourceText.indexOf('\n', start);
+  return newlineIndex === -1 ? sourceText.length : newlineIndex;
+}
+
 function extractRawContent(
   sourceText: string,
   startNode: Code,
   endNode: Code,
 ): string | undefined {
-  const contentStart = offsetOf(startNode, 'end');
+  const contentStart = fenceLineEndOf(sourceText, startNode);
   const contentEnd = offsetOf(endNode, 'start');
   if (contentStart === undefined || contentEnd === undefined) return undefined;
   if (contentEnd < contentStart) return undefined;
@@ -351,7 +363,7 @@ function extractRawContentToOffset(
   startNode: Code,
   contentEndOffset: number,
 ): string | undefined {
-  const contentStart = offsetOf(startNode, 'end');
+  const contentStart = fenceLineEndOf(sourceText, startNode);
   if (contentStart === undefined) return undefined;
   if (contentEndOffset < contentStart) return undefined;
   const between = sourceText.slice(contentStart, contentEndOffset);
@@ -604,15 +616,15 @@ function collectNestedRangesFromTrailing(
 // 完結していることを確認できた場合のみ、開始フェンス行から閉じフェンス
 // 自然終端までの範囲をprotectedRangesへ追加する。確認できない場合は
 // 何も追加しない（fail-closed）。
-// 既知の制約: このpre-scanは`renameKnownUnderscoreTags`（`synced_block`→
+// 呼び出しタイミングの注意: このpre-scanは`renameKnownUnderscoreTags`（`synced_block`→
 // `synced-block`等のリネーム）より前の生Markdownに対して実行される。
 // アンダースコア付きタグ名はリネーム前は無効なHTMLタグ名としてただの
 // 地の文になり`html`型ノードとして認識されないため、この分岐が
 // トップレベルで実際に発火するのは主に`callout`（アンダースコアを
 // 含まないため常に有効なタグ名）である。`synced-block`/
-// `synced-block-reference`は、リネーム後に再帰的に呼ばれる経路
-// （collectNestedRangesFromTrailing等、trailing文字列を独立にparseし
-// 直す経路）でのみ検出対象になる。
+// `synced-block-reference`をトップレベルで拾うには、呼び出し元が
+// リネーム後のテキストへもう一度pre-scanを掛ける必要がある
+// （enhanced-markdown.tsのprobe pre-scanと`mergeProbeProtectedRanges`）。
 function collectExtendedRangeForUnterminatedTrailing(
   trailing: string,
   trailingStart: number,

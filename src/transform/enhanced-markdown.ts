@@ -1787,10 +1787,22 @@ export async function transformEnhancedMarkdown(
     escapedHyphenatedTags,
     initialProtectedRanges,
   );
-  const probeProtectedRanges = collectCollapsedCodeRangesDeep(
-    parseOnlyProcessor.parse(probeRenamed),
-    probeRenamed,
-  );
+  // リネーム対象のタグが無ければprobeRenamedはescapedHyphenatedTagsと同一
+  // 文字列であり、2回目のpre-scanは1回目と同じ結果にしかならない。
+  //
+  // probe側も単体でvalidateProtectedRangesに通す。probe同士が部分的に重なった
+  // まま結合すると、結合後の検証がpre-scan全体をfail-closedにし、rename前に
+  // 確定していた正当な保護範囲まで巻き添えで失われる。
+  const probeProtectedRanges =
+    probeRenamed === escapedHyphenatedTags
+      ? []
+      : validateProtectedRanges(
+          collectCollapsedCodeRangesDeep(
+            parseOnlyProcessor.parse(probeRenamed),
+            probeRenamed,
+          ),
+          probeRenamed.length,
+        );
   const combinedProtectedRanges = validateProtectedRanges(
     mergeProbeProtectedRanges(initialProtectedRanges, probeProtectedRanges),
     escapedHyphenatedTags.length,

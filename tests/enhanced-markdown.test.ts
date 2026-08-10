@@ -813,6 +813,36 @@ describe('transformEnhancedMarkdown', () => {
     );
   });
 
+  it('開始フェンス行の直後の本文行もインデントされている場合、その行を失わずに復元する', async () => {
+    // インデントコードブロックは連続するインデント行を1つのcodeノードへ
+    // まとめるため、開始フェンス行の直後にインデントされた本文行が続くと
+    // 開始ノードが複数行になる。本文の起点をノード終端に取ると、
+    // 取り込まれた行が復元結果から消える。
+    const input =
+      '<synced_block url="https://example.invalid/block">\n' +
+      '</synced_block>\n' +
+      '\t```plain text\n' +
+      '\tpublic void performQuack(){\n' +
+      '}\n' +
+      '  \n' +
+      'tail();\n' +
+      '\t```\n' +
+      '後続本文\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe(
+      '```plain text\n' +
+        '\tpublic void performQuack(){\n' +
+        '}\n' +
+        '  \n' +
+        'tail();\n' +
+        '```\n' +
+        '\n' +
+        '後続本文\n',
+    );
+  });
+
   it('復元されたコード本文の既知タグ・強調記号は元のバイト列のまま保持される', async () => {
     const input =
       '<synced_block url="https://example.invalid/block">\n' +
