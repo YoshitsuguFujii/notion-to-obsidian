@@ -713,6 +713,38 @@ describe('transformEnhancedMarkdown', () => {
     expect(output).toContain(
       '大切なのはそのオブジェクトがquack()の実行方法をしっているということだけ。',
     );
+    // 修復はchildrenを再構成するため、フェンスの前後にある本文が落ちやすい。
+    // コード本文だけでなく、見出しとリスト項目も残ることを固定する。
+    expect(output).toContain('## カモの振る舞いを統合する');
+    expect(output).toContain('1. DuckクラスにFlyBehavior型の変数を追加する。');
+    expect(output).toContain(
+      '2. Duckクラスのfly()を、performFly()に置き換える。',
+    );
+    expect(output).not.toContain('<callout');
+  });
+
+  it('リストが先行してcalloutが飲み込まれた形でも、閉じフェンスがどこにも無ければ修復せず、コード本文の文字列を失わない', async () => {
+    const input =
+      '- 新しいオブザーバーをいつでも追加できる。\n' +
+      '- サブジェクトやオブザーバーをそれぞれ独立して再利用できる\n' +
+      '<callout icon="💡" color="gray_bg">\n' +
+      '\t相互にやり取りを行うオブジェクトの間には、疎結合設計を使う。\n' +
+      '</callout>\n' +
+      '## スターバズのコードを書く\n' +
+      '```java\n' +
+      '\n' +
+      'public abstract class Beverage{\n' +
+      '  String description = "不明な飲み物";\n' +
+      '}\n' +
+      '後続本文\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    // 閉じフェンス行が存在しないので拡張は採用されない。修復しない代わりに、
+    // コード本文の各行と後続本文は文字列として保持される（安全不変条件8）。
+    expect(output).toContain('public abstract class Beverage{');
+    expect(output).toContain('String description = "不明な飲み物";');
+    expect(output).toContain('後続本文');
     expect(output).not.toContain('<callout');
   });
 
