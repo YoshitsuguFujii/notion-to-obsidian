@@ -648,6 +648,74 @@ describe('transformEnhancedMarkdown', () => {
     expect(output).not.toContain('<callout');
   });
 
+  // 以下2件は、吸収を起こすcalloutの直前にリスト項目がある形。CommonMarkでは
+  // HTMLブロック(type 7)は段落を中断できないため、リスト項目の段落が開いた
+  // ままだとcalloutは独立したhtmlブロックにならず、リスト項目の段落の
+  // lazy continuationとして開始フェンス行まで飲み込まれる。上の各ケースは
+  // calloutがトップレベルのhtmlノードになる形であり、リストが先行するこの形は
+  // 別経路を通る。
+
+  it('吸収を起こすcalloutの直前にリスト項目があり、calloutがリストのlazy continuationへ飲み込まれる場合も、分断されたフェンスが単一のcodeブロックへ復元される', async () => {
+    const input =
+      '- 新しいオブザーバーをいつでも追加できる。\n' +
+      '- サブジェクトやオブザーバーをそれぞれ独立して再利用できる\n' +
+      '<callout icon="💡" color="gray_bg">\n' +
+      '\t相互にやり取りを行うオブジェクトの間には、疎結合設計を使う。\n' +
+      '</callout>\n' +
+      '## スターバズのコードを書く\n' +
+      '```java\n' +
+      '\n' +
+      'public abstract class Beverage{\n' +
+      '  String description = "不明な飲み物";\n' +
+      '}\n' +
+      '```\n' +
+      '後続本文\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).not.toContain('\\`\\`\\`');
+    expect(output.match(/```/gu)?.length).toBe(2);
+    expect(output).toContain(
+      '```java\n\npublic abstract class Beverage{\n  String description = "不明な飲み物";\n}\n```',
+    );
+    expect(output).toContain('後続本文');
+    expect(output).not.toContain('<callout');
+  });
+
+  it('リストが先行してcalloutが飲み込まれ、かつ開始フェンスがリスト項目内でタブインデントされている場合も、分断されたフェンスが単一のcodeブロックへ復元される', async () => {
+    const input =
+      '- `a = getAnimal(); a.makeSound();`\n' +
+      '\t→ 実行時に具体オブジェクトを渡す。\n' +
+      '例)FlyBehavirorインターフェースを実装する具象クラスを実装する。\n' +
+      '<callout icon="💡" color="gray_bg">\n' +
+      '\tこの設計では、飛ぶ振る舞いがDuckのサブクラス内に隠蔽されなくなります。\n' +
+      '</callout>\n' +
+      '## カモの振る舞いを統合する\n' +
+      '1. DuckクラスにFlyBehavior型の変数を追加する。\n' +
+      '2. Duckクラスのfly()を、performFly()に置き換える。\n' +
+      '\t```plain text\n' +
+      'public abstract class Duck{\n' +
+      '  QuackBehabior quackBehavior;\n' +
+      '  \n' +
+      '  public void performQuack(){\n' +
+      '  }\n' +
+      '}\n' +
+      '\t```\n' +
+      '大切なのはそのオブジェクトがquack()の実行方法をしっているということだけ。\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).not.toContain('\\`\\`\\`');
+    expect(output.match(/```/gu)?.length).toBe(2);
+    expect(output).toContain('public abstract class Duck{');
+    expect(output).toContain('  QuackBehabior quackBehavior;');
+    expect(output).toContain('  public void performQuack(){');
+    expect(output).toContain(
+      '大切なのはそのオブジェクトがquack()の実行方法をしっているということだけ。',
+    );
+    expect(output).not.toContain('<callout');
+  });
+
   // 以下は、分断されたフェンスの閉じ候補を元文書側で探すときの採否を
   // 固定する。CommonMarkの閉じフェンス条件（info stringなし・文字種一致・
   // marker長が開始以上・インデント実効幅が開始以下）を満たさない行は

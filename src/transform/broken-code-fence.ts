@@ -709,7 +709,12 @@ export function collectCollapsedCodeRanges(
         if (trailingEnd > trailingStart) {
           const trailing = sourceText.slice(trailingStart, trailingEnd);
           ranges.push(
-            ...collectNestedRangesFromTrailing(trailing, trailingStart),
+            ...collectRangesForKnownTagTrailing(
+              trailing,
+              trailingStart,
+              trailingEnd,
+              sourceText,
+            ),
           );
         }
         index += 2;
@@ -759,7 +764,12 @@ export function collectCollapsedCodeRanges(
         if (trailingEnd > trailingStart) {
           const trailing = sourceText.slice(trailingStart, trailingEnd);
           ranges.push(
-            ...collectNestedRangesFromTrailing(trailing, trailingStart),
+            ...collectRangesForKnownTagTrailing(
+              trailing,
+              trailingStart,
+              trailingEnd,
+              sourceText,
+            ),
           );
         }
         index += 2;
