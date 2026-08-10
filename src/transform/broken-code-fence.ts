@@ -663,6 +663,33 @@ export function findNestedUnclosedCalloutOpenHtml(
   return lastChild;
 }
 
+// 既知タグの吸収が生んだtrailing範囲から、保護すべき範囲をすべて集める。
+// 収集は2種類あり、どちらか一方だけを呼ぶと片方の欠陥が黙って未修復になる。
+//
+// - nested range: trailing内部に閉じている崩壊コードフェンスの本文範囲
+// - extended range: trailingの末尾へ開いたまま到達したフェンスに対応する、
+//   trailing境界より後ろの閉じフェンスまでを含む範囲
+//
+// 修復側（transformParentの各分岐）はどちらの形も扱えるので、pre-scan側が
+// 片方しか呼ばないと修復側のゲート（protectedRangesとの一致確認）が通らず
+// fail-closedのまま残る。両者の対称性をこの関数1つで担保する。
+function collectRangesForKnownTagTrailing(
+  trailing: string,
+  trailingStart: number,
+  trailingEnd: number,
+  sourceText: string,
+): ProtectedRange[] {
+  return [
+    ...collectNestedRangesFromTrailing(trailing, trailingStart),
+    ...collectExtendedRangeForUnterminatedTrailing(
+      trailing,
+      trailingStart,
+      trailingEnd,
+      sourceText,
+    ),
+  ];
+}
+
 export function collectCollapsedCodeRanges(
   children: readonly RootContent[],
   sourceText: string,
@@ -704,10 +731,7 @@ export function collectCollapsedCodeRanges(
         if (trailingEnd > trailingStart) {
           const trailing = sourceText.slice(trailingStart, trailingEnd);
           ranges.push(
-            ...collectNestedRangesFromTrailing(trailing, trailingStart),
-          );
-          ranges.push(
-            ...collectExtendedRangeForUnterminatedTrailing(
+            ...collectRangesForKnownTagTrailing(
               trailing,
               trailingStart,
               trailingEnd,
