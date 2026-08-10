@@ -723,9 +723,192 @@ describe('transformEnhancedMarkdown', () => {
     expect(output).not.toContain('<callout');
   });
 
-  // 以下2件は、リストの外でタブインデントされた開始フェンスが吸収で分断される形。
-  // この形は現時点では修復できず fail-closed になる（design.md 参照）。
-  // 修復できないこと自体は許容するが、そのときに本文を失わないことは固定する。
+  // 以下は、リストの外でタブインデントされた開始フェンスが吸収で分断される形。
+  // CommonMarkでは実効4カラムのインデントを持つフェンス行はリストの外だと
+  // インデントコードブロックとして解釈され、codeノードが言語指定を失う。
+  // 既知タグの吸収を追って開始・閉じ位置を確認できた場合に限り修復し、
+  // それ以外は元の構造を保つ（誤修復はfail-closedより悪い）。
+
+  it('リストの外でタブインデントされた開始フェンスが既知タグの吸収で分断された場合、単一のcodeブロックへ復元される', async () => {
+    const input =
+      '<synced_block url="https://example.invalid/block">\n' +
+      '</synced_block>\n' +
+      '\t```plain text\n' +
+      'public abstract class Duck{\n' +
+      '  QuackBehabior quackBehavior;\n' +
+      '  \n' +
+      '  public void performQuack(){\n' +
+      '  }\n' +
+      '}\n' +
+      '\t```\n' +
+      '大切なのはそのオブジェクトがquack()の実行方法をしっているということだけ。\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe(
+      '```plain text\n' +
+        'public abstract class Duck{\n' +
+        '  QuackBehabior quackBehavior;\n' +
+        '  \n' +
+        '  public void performQuack(){\n' +
+        '  }\n' +
+        '}\n' +
+        '```\n' +
+        '\n' +
+        '大切なのはそのオブジェクトがquack()の実行方法をしっているということだけ。\n',
+    );
+  });
+
+  it('synced_blockの吸収がcalloutとリストごとコードフェンスを飲み込んだ場合も、単一のcodeブロックへ復元される', async () => {
+    // synced_blockはリネーム前だと有効なHTMLタグ名にならないため、rename前後の
+    // pre-scanが同じ崩壊フェンスへ別経路で到達し、開始offsetがフェンス行の
+    // インデント1文字分だけ食い違う。本処理のparseはrename後のテキストに対して
+    // 行われるので、rename後の範囲を採らないと修復側のゲートが通らない。
+    const input =
+      '<synced_block url="https://example.invalid/block">\n' +
+      '\t<callout icon="💡" color="gray_bg">\n' +
+      '\t\t**設計原則**\n' +
+      '\t</callout>\n' +
+      '</synced_block>\n' +
+      'それぞれの振る舞いを表すインターフェイスを使用する。\n' +
+      '- `Dog d = new Dog(); d.bark();`\n' +
+      '\t→ 具象実装に対してコードを書くことになる。\n' +
+      '- `a = getAnimal(); a.makeSound();`\n' +
+      '\t→ 実行時に具体オブジェクトを渡す。\n' +
+      '例)FlyBehavirorインターフェースを実装する具象クラスを実装する。\n' +
+      '<callout icon="💡" color="gray_bg">\n' +
+      '\tこの設計では、振る舞いがサブクラス内に隠蔽されなくなります。\n' +
+      '</callout>\n' +
+      '## カモの振る舞いを統合する\n' +
+      '1. DuckクラスにFlyBehavior型の変数を追加する。\n' +
+      '2. Duckクラスのfly()を、performFly()に置き換える。\n' +
+      '\t```plain text\n' +
+      'public abstract class Duck{\n' +
+      '  QuackBehabior quackBehavior;\n' +
+      '  \n' +
+      '  public void performQuack(){\n' +
+      '  }\n' +
+      '}\n' +
+      '\t```\n' +
+      '大切なのはそのオブジェクトがquack()の実行方法をしっているということだけ。\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).not.toContain('\\`\\`\\`');
+    expect(output.match(/```/gu)?.length).toBe(2);
+    expect(output).toContain(
+      '   ```plain text\n' +
+        '   public abstract class Duck{\n' +
+        '     QuackBehabior quackBehavior;\n' +
+        '     \n' +
+        '     public void performQuack(){\n' +
+        '     }\n' +
+        '   }\n' +
+        '   ```',
+    );
+    expect(output).toContain('> **設計原則**');
+    expect(output).toContain('## カモの振る舞いを統合する');
+    expect(output).toContain(
+      '大切なのはそのオブジェクトがquack()の実行方法をしっているということだけ。',
+    );
+  });
+
+  it('復元されたコード本文の既知タグ・強調記号は元のバイト列のまま保持される', async () => {
+    const input =
+      '<synced_block url="https://example.invalid/block">\n' +
+      '</synced_block>\n' +
+      '\t```plain text\n' +
+      'emit("<synced_block>");\n' +
+      'emit("<table_of_contents>");\n' +
+      '  \n' +
+      'label = 値**、次の行;\n' +
+      '\t```\n' +
+      '後続本文\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain(
+      '```plain text\n' +
+        'emit("<synced_block>");\n' +
+        'emit("<table_of_contents>");\n' +
+        '  \n' +
+        'label = 値**、次の行;\n' +
+        '```',
+    );
+    expect(output).toContain('後続本文');
+  });
+
+  it('復元時に開始フェンス行のinfo stringを言語とmetaへ分けて復元する', async () => {
+    const input =
+      '<synced_block url="https://example.invalid/block">\n' +
+      '</synced_block>\n' +
+      '\t```js title="duck.js"\n' +
+      'const duck = 1;\n' +
+      '  \n' +
+      'const goose = 2;\n' +
+      '\t```\n' +
+      '後続本文\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain(
+      '```js title="duck.js"\nconst duck = 1;\n  \nconst goose = 2;\n```',
+    );
+  });
+
+  it('閉じフェンス候補の文字種が開始フェンスと違う場合は修復せず本文を失わない', async () => {
+    const input =
+      '<synced_block url="https://example.invalid/block">\n' +
+      '</synced_block>\n' +
+      '\t```plain text\n' +
+      'public abstract class Duck{\n' +
+      '  \n' +
+      '}\n' +
+      '\t~~~\n' +
+      '後続本文\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('public abstract class Duck{');
+    expect(output).toContain('後続本文');
+    expect(output).not.toContain('```plain text\npublic abstract class Duck{');
+  });
+
+  it('閉じフェンス候補のmarkerが開始フェンスより短い場合は修復せず本文を失わない', async () => {
+    const input =
+      '<synced_block url="https://example.invalid/block">\n' +
+      '</synced_block>\n' +
+      '\t````plain text\n' +
+      'public abstract class Duck{\n' +
+      '  \n' +
+      '}\n' +
+      '\t```\n' +
+      '後続本文\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('public abstract class Duck{');
+    expect(output).toContain('後続本文');
+    expect(output).not.toContain('````plain text\npublic abstract class Duck{');
+  });
+
+  it('閉じフェンス候補が開始フェンスより深くインデントされている場合は修復せず本文を失わない', async () => {
+    const input =
+      '<synced_block url="https://example.invalid/block">\n' +
+      '</synced_block>\n' +
+      '\t```plain text\n' +
+      'public abstract class Duck{\n' +
+      '  \n' +
+      '}\n' +
+      '\t\t```\n' +
+      '後続本文\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('public abstract class Duck{');
+    expect(output).toContain('後続本文');
+    expect(output).not.toContain('```plain text\npublic abstract class Duck{');
+  });
 
   it('既知タグの吸収を経ていない通常のインデントコードブロックは、同じ形をしていても修復しない', async () => {
     // 「info string付きのフェンス風の開始行 → 段落 → info stringなしのフェンス風行」

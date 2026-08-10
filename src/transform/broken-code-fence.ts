@@ -45,6 +45,9 @@ interface FenceMarker {
   char: '`' | '~';
   length: number;
   indent: string;
+  // 行のmarker以降（前後の空白を除いた）文字列。開始フェンスなら言語指定
+  // （info string）、閉じフェンスなら空文字列になる。
+  infoString: string;
 }
 
 const fenceMarkerLinePattern = /^([ \t]*)(`{3,}|~{3,})([^\n]*)$/u;
@@ -101,7 +104,12 @@ function fenceMarkerAtLineOf(
   const marker = match[2]!;
   const infoString = match[3]!.trim();
   if (requireNoInfoString && infoString.length > 0) return undefined;
-  return { char: marker[0] as '`' | '~', length: marker.length, indent };
+  return {
+    char: marker[0] as '`' | '~',
+    length: marker.length,
+    indent,
+    infoString,
+  };
 }
 
 // 終了候補ノードの最後の物理行が、それ自体を閉じる有効な終了フェンス
@@ -405,9 +413,23 @@ function extractTrailingContent(
   return sourceText.slice(afterDelimiterNewline + 1, contentEnd);
 }
 
+// 保護範囲がどの経路で確定したか。修復側が「この根拠でしか修復してよく
+// ない」形を限定するために使う。
+//
+// - `nested`: 崩壊シグネチャが1つの文字列の中で開始・終了とも完結している
+//   （リスト内の崩壊フェンス、trailing内部で閉じている崩壊フェンス）
+// - `extended`: 既知タグの吸収を追い、吸収境界より後ろにある閉じフェンスまで
+//   到達して開始・閉じ位置の両方を確認できた
+//
+// トップレベルのindented codeとして現れる崩壊フェンスは、著者が意図して
+// 書いたインデントコードブロックと見た目が区別できない。修復根拠を
+// `extended`に限定することで、既知タグの吸収を確認できた場合だけに絞る。
+export type ProtectedRangeOrigin = 'nested' | 'extended';
+
 export interface ProtectedRange {
   start: number;
   end: number;
+  origin: ProtectedRangeOrigin;
 }
 
 // protectedRangesの整合性を検証する。半開区間[start, end)で
@@ -433,16 +455,73 @@ export function validateProtectedRanges(
     )
       return [];
   }
+  // 完全一致するrangeは1件へ統合する。複数の経路が同じ範囲へ到達した場合、
+  // 由来は`extended`を優先する（`nested`へ落とすと、由来を見る修復側の
+  // ゲートが「両方の経路で見つかった」ことを理由に通らなくなる）。
   const deduped: ProtectedRange[] = [];
   for (const range of ranges) {
-    if (!deduped.some((d) => d.start === range.start && d.end === range.end))
-      deduped.push(range);
+    const existing = deduped.find(
+      (d) => d.start === range.start && d.end === range.end,
+    );
+    if (existing === undefined) {
+      deduped.push({ ...range });
+      continue;
+    }
+    if (range.origin === 'extended') existing.origin = 'extended';
   }
   const sorted = [...deduped].sort((a, b) => a.start - b.start);
   for (let i = 1; i < sorted.length; i += 1) {
     if (sorted[i]!.start < sorted[i - 1]!.end) return [];
   }
   return sorted;
+}
+
+// `candidate`が`ranges`のいずれかと部分的に重なる（完全一致ではない重なりを
+// 持つ）かを判定する。同じ崩壊を別々の経路が検出したとき、閉じフェンス跡の
+// 扱いの違いから終端だけが数バイトずれることがある。そのまま両方を渡すと
+// validateProtectedRangesが部分重複とみなして全体をfail-closedにし、本来
+// 通っていた修復まで止まってしまうため、呼び出し元は追加候補をこの判定で
+// 選別する。完全一致はvalidateProtectedRangesが1件へ統合できるので重複と
+// みなさない。
+export function overlapsPartially(
+  candidate: ProtectedRange,
+  ranges: readonly ProtectedRange[],
+): boolean {
+  return ranges.some(
+    (range) =>
+      range.start < candidate.end &&
+      candidate.start < range.end &&
+      !(range.start === candidate.start && range.end === candidate.end),
+  );
+}
+
+// rename前後の2回のpre-scanが同じ崩壊フェンスへ到達しても、検出経路が違うと
+// 開始offsetが数バイトずれることがある（rename前はcalloutのtrailing内の
+// リスト項目として、rename後はsynced-blockのtrailing内の行として検出され、
+// フェンス行の先頭インデントを範囲に含むかどうかが変わる）。
+//
+// 本処理のparseはrename後のテキストに対して行われるため、修復側のゲートが
+// 見るべきはrename後（probe）の範囲である。ただしrename自体の保護を弱めては
+// ならないので、probeの範囲がrename前の範囲を包含している場合だけ置き換え、
+// 包含していなければprobe側を捨ててrename前の範囲を残す（修復はfail-closedに
+// なるが、code本文のバイト列は守られる）。
+export function mergeProbeProtectedRanges(
+  initialRanges: readonly ProtectedRange[],
+  probeRanges: readonly ProtectedRange[],
+): ProtectedRange[] {
+  const merged = [...initialRanges];
+  for (const probe of probeRanges) {
+    const overlapping = merged.filter(
+      (range) => range.start < probe.end && probe.start < range.end,
+    );
+    const contains = overlapping.every(
+      (range) => probe.start <= range.start && range.end <= probe.end,
+    );
+    if (!contains) continue;
+    for (const range of overlapping) merged.splice(merged.indexOf(range), 1);
+    merged.push(probe);
+  }
+  return merged;
 }
 
 // pre-parse正規化（renameKnownUnderscoreTags/insertZeroWidthSpaceForBoldFlanking）
@@ -499,6 +578,7 @@ function collectNestedRangesFromTrailing(
     const fragment = fragmentProcessor.parse(trailing);
     return collectCollapsedCodeRanges(fragment.children, trailing).map(
       (range) => ({
+        ...range,
         start: range.start + trailingBaseOffset,
         end: range.end + trailingBaseOffset,
       }),
@@ -553,7 +633,13 @@ function collectExtendedRangeForUnterminatedTrailing(
       trailingEnd,
     );
     if (extendedEnd === undefined || extendedEnd <= trailingEnd) return [];
-    return [{ start: openFenceLineAbsoluteStart, end: extendedEnd }];
+    return [
+      {
+        start: openFenceLineAbsoluteStart,
+        end: extendedEnd,
+        origin: 'extended',
+      },
+    ];
   } catch {
     return [];
   }
@@ -798,7 +884,7 @@ export function collectCollapsedCodeRanges(
     ) {
       const end = offsetOf(endNode, 'start');
       if (end !== undefined) {
-        ranges.push({ start: startOffset, end });
+        ranges.push({ start: startOffset, end, origin: 'nested' });
         const trailing = extractTrailingContent(sourceText, endNode);
         const delimiterStart = offsetOf(endNode, 'start');
         if (
@@ -836,7 +922,11 @@ export function collectCollapsedCodeRanges(
         openMarker,
       );
       if (termination !== undefined) {
-        ranges.push({ start: startOffset, end: termination.fenceLineEnd });
+        ranges.push({
+          start: startOffset,
+          end: termination.fenceLineEnd,
+          origin: 'nested',
+        });
         const terminationParagraph = paragraphs[termination.paragraphIndex]!;
         const trailing = extractTrailingFromParagraph(
           sourceText,
@@ -893,13 +983,20 @@ export function collectCollapsedCodeRangesDeep(
 // 座標へ調整済みのprotectedRangesを渡す）。一致しない場合、pre-scanで
 // 保護されなかった範囲がpre-parse正規化の影響を受けた可能性があるため、
 // 安全側に倒して修復しない。
+// `requiredOrigin`を指定した場合、範囲が一致するだけでなく由来も一致して
+// いなければ確認済みとみなさない（トップレベルのindented code経路が、
+// 既知タグの吸収を確認できていない範囲を根拠に修復しないようにする）。
 function isProtectedRangeConfirmed(
   start: number,
   end: number,
   protectedRanges: readonly ProtectedRange[],
+  requiredOrigin?: ProtectedRangeOrigin,
 ): boolean {
   return protectedRanges.some(
-    (range) => range.start === start && range.end === end,
+    (range) =>
+      range.start === start &&
+      range.end === end &&
+      (requiredOrigin === undefined || range.origin === requiredOrigin),
   );
 }
 
@@ -919,6 +1016,7 @@ export function extractProtectedRangesForTrailing(
   for (const range of protectedRanges) {
     if (range.start >= trailingBaseOffset && range.end <= trailingEnd)
       result.push({
+        ...range,
         start: range.start - trailingBaseOffset,
         end: range.end - trailingBaseOffset,
       });
@@ -963,6 +1061,7 @@ function tryRepairIsolatedCodeSignature(
   sourceText: string,
   result: RootContent[],
   protectedRanges: readonly ProtectedRange[],
+  requiredOrigin?: ProtectedRangeOrigin,
 ): number | undefined {
   const endNode = children[cursor];
   if (
@@ -976,7 +1075,12 @@ function tryRepairIsolatedCodeSignature(
   if (
     candidateStart === undefined ||
     candidateEnd === undefined ||
-    !isProtectedRangeConfirmed(candidateStart, candidateEnd, protectedRanges)
+    !isProtectedRangeConfirmed(
+      candidateStart,
+      candidateEnd,
+      protectedRanges,
+      requiredOrigin,
+    )
   )
     return undefined;
   const rawContent = extractRawContent(sourceText, startNode, endNode);
@@ -1045,6 +1149,7 @@ function tryRepairAbsorbedParagraphSignature(
   sourceText: string,
   result: RootContent[],
   protectedRanges: readonly ProtectedRange[],
+  requiredOrigin?: ProtectedRangeOrigin,
 ): number | undefined {
   const openOffset = offsetOf(startNode, 'start');
   if (openOffset === undefined) return undefined;
@@ -1064,6 +1169,7 @@ function tryRepairAbsorbedParagraphSignature(
       openOffset,
       termination.fenceLineEnd,
       protectedRanges,
+      requiredOrigin,
     )
   )
     return undefined;
@@ -1158,24 +1264,31 @@ export interface UnterminatedFenceStart {
   startOffset: number;
 }
 
-// lang付きのcodeノードのうち、自身の中に有効な閉じフェンス行を持たない
-// ものを「未終端フェンス」として判定する。HTMLブロック(type 7)の吸収が
-// コード本文の途中で終端した場合、trailingを独立にparseした結果は
-// 「開始フェンス + 途中までの本文」を値に持つcodeノードになり、本文が
-// 空とは限らない。そのため`value === ''`（空フェンス）を条件にすると
-// 実データの大半を取りこぼす。
+// info string付きのフェンス行で始まるcodeノードのうち、自身の中に有効な
+// 閉じフェンス行を持たないものを「未終端フェンス」として判定する。
+// HTMLブロック(type 7)の吸収がコード本文の途中で終端した場合、trailingを
+// 独立にparseした結果は「開始フェンス + 途中までの本文」を値に持つcode
+// ノードになり、本文が空とは限らない。そのため`value === ''`（空フェンス）
+// を条件にすると実データの大半を取りこぼす。
+//
+// 判定根拠はparse結果の`lang`ではなく元文書の開始行に置く。フェンス行が
+// タブでインデントされている場合、リスト項目の中ならタブがリストの
+// インデントへ吸収されてfenced codeになるが、リストの外ではCommonMarkの
+// タブ展開により実効4カラムのインデントとみなされindented codeとして
+// parseされ、`lang`を失う。同じ崩壊をリストの内外で取りこぼさないために、
+// 「開始行がinfo string付きのフェンス行として読めるか」を条件にする。
 function isUnterminatedFenceCode(
   node: RootContent,
   sourceText: string,
 ): node is Code {
   if (node.type !== 'code') return false;
-  if (typeof node.lang !== 'string' || node.lang.length === 0) return false;
   const start = offsetOf(node, 'start');
   if (start === undefined) return false;
   const openMarker = fenceMarkerAtLineOf(sourceText, start, {
     requireNoInfoString: false,
   });
   if (openMarker === undefined) return false;
+  if (openMarker.infoString.length === 0) return false;
   return !hasOwnClosingFenceLine(node, sourceText, openMarker);
 }
 
@@ -1231,6 +1344,7 @@ function findUnterminatedFenceInHtml(
           char: marker[0] as '`' | '~',
           length: marker.length,
           indent,
+          infoString,
         };
         openStart = lineStart;
       } else if (
@@ -1371,6 +1485,38 @@ export function findExtendedClosingFenceEnd(
   );
 }
 
+// indented codeとしてparseされた崩壊フェンスは、開始行のinfo stringが
+// `lang`へ渡らない。復元後のcodeノードへ言語指定を戻すため、開始行から
+// 先頭インデントだけを落とした行を独立にparseし、remarkが解釈した
+// `lang`/`meta`を取り出す。info string全体を`lang`へ代入すると、meta付き
+// （例: ```js title="a.js"）で言語名とmetaの区切りを失うため、分解は
+// remarkの解釈に委ねる。単一のcodeノードにならなければ復元しない
+// （fail-closed）。
+function readFenceInfoAtOpeningLine(
+  sourceText: string,
+  startNode: Code,
+): Pick<Code, 'lang' | 'meta'> | undefined {
+  const start = offsetOf(startNode, 'start');
+  if (start === undefined) return undefined;
+  const openMarker = fenceMarkerAtLineOf(sourceText, start, {
+    requireNoInfoString: false,
+  });
+  if (openMarker === undefined || openMarker.infoString.length === 0)
+    return undefined;
+  const marker = openMarker.char.repeat(openMarker.length);
+  try {
+    const fragment = fragmentProcessor.parse(
+      `${marker}${openMarker.infoString}\n${marker}\n`,
+    );
+    const only =
+      fragment.children.length === 1 ? fragment.children[0] : undefined;
+    if (only === undefined || only.type !== 'code') return undefined;
+    return { lang: only.lang, meta: only.meta };
+  } catch {
+    return undefined;
+  }
+}
+
 export function repairBrokenCodeFences(
   children: RootContent[],
   sourceText: string,
@@ -1380,17 +1526,29 @@ export function repairBrokenCodeFences(
   let index = 0;
   while (index < children.length) {
     const node = children[index]!;
-    if (node.type !== 'list') {
-      result.push(node);
-      index += 1;
-      continue;
-    }
-    const startNode = findTrailingBrokenCodeStart(node, sourceText);
+    const startNode = findBrokenCodeFenceStartCandidate(node, sourceText);
     if (startNode === undefined) {
       result.push(node);
       index += 1;
       continue;
     }
+    // 開始ノードがcodeノード自身の場合、リストに包まれないトップレベルの
+    // 崩壊フェンス（indented codeとしてparseされた形）である。この形は
+    // 著者が意図して書いたインデントコードブロックと見た目が区別できない
+    // ため、既知タグの吸収を追って確認できた`extended`由来の保護範囲だけを
+    // 修復根拠にする。言語指定の復元に失敗する場合も修復しない。
+    const isTopLevelFence = startNode === node;
+    const restoredInfo = isTopLevelFence
+      ? readFenceInfoAtOpeningLine(sourceText, startNode)
+      : undefined;
+    if (isTopLevelFence && restoredInfo === undefined) {
+      result.push(node);
+      index += 1;
+      continue;
+    }
+    const requiredOrigin: ProtectedRangeOrigin | undefined = isTopLevelFence
+      ? 'extended'
+      : undefined;
     let cursor = index + 1;
     while (children[cursor]?.type === 'paragraph') cursor += 1;
     const paragraphCount = cursor - (index + 1);
@@ -1408,6 +1566,7 @@ export function repairBrokenCodeFences(
         sourceText,
         result,
         protectedRanges,
+        requiredOrigin,
       ) ??
       tryRepairAbsorbedParagraphSignature(
         node,
@@ -1418,11 +1577,24 @@ export function repairBrokenCodeFences(
         sourceText,
         result,
         protectedRanges,
+        requiredOrigin,
       );
     if (nextIndex === undefined) {
       result.push(node);
       index += 1;
       continue;
+    }
+    if (restoredInfo !== undefined) {
+      startNode.lang = restoredInfo.lang;
+      startNode.meta = restoredInfo.meta;
+      // 修復後のcodeノードの内容は、元のposition範囲（開始フェンス行のみ）
+      // とは対応しなくなる。positionを残すと、開始行を見る未終端フェンス
+      // 判定（isUnterminatedFenceCode）が修復済みのノードを再び未終端と
+      // みなし、呼び出し元の「拡張後もなお未解決なら採用しない」検査が
+      // 修復そのものを取り消してしまう。リスト経路では修復によって開始
+      // ノードが崩壊シグネチャの条件（空code）から外れるため同じ問題は
+      // 起きないが、トップレベル経路では明示的にpositionを外す必要がある。
+      stripPositionsDeep(startNode);
     }
     index = nextIndex;
   }

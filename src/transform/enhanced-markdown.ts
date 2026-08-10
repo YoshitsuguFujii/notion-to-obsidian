@@ -15,6 +15,8 @@ import {
   findExtendedClosingFenceEnd,
   findNestedUnclosedCalloutOpenHtml,
   findUnterminatedFenceStart,
+  mergeProbeProtectedRanges,
+  overlapsPartially,
   repairBrokenCodeFences,
   stripPositionsDeep,
   validateProtectedRanges,
@@ -127,7 +129,7 @@ const ZERO_WIDTH_SPACE = '\u200B';
 // U+200Bはstringify後に除去する（removeZeroWidthSpaces）。
 interface BoldFlankingResult {
   text: string;
-  adjustedProtectedRanges: Range[];
+  adjustedProtectedRanges: ProtectedRange[];
 }
 
 // U+200B挿入は文字数を増やすため、挿入位置より後ろの保護範囲offsetは
@@ -152,7 +154,7 @@ function adjustOffsetForInsertions(
 // （呼び出し元がこれをrepairBrokenCodeFencesの本修復判定に使う）。
 function insertZeroWidthSpaceForBoldFlanking(
   markdown: string,
-  externalProtectedRanges: readonly Range[],
+  externalProtectedRanges: readonly ProtectedRange[],
 ): BoldFlankingResult {
   if (!markdown.includes('**'))
     return {
@@ -215,6 +217,7 @@ function insertZeroWidthSpaceForBoldFlanking(
   }
   const text = result + markdown.slice(cursor);
   const adjustedProtectedRanges = externalProtectedRanges.map((range) => ({
+    ...range,
     start: adjustOffsetForInsertions(range.start, insertionPoints),
     end: adjustOffsetForInsertions(range.end, insertionPoints),
   }));
@@ -741,8 +744,26 @@ function tryExtendTrailingAcrossBoundary(
       .use(remarkParse)
       .use(remarkGfm)
       .parse(extendedTrailing);
+    // 拡張後のフラグメントを単体でpre-scanしても、吸収を起こした既知タグは
+    // この文字列の外にあるため、崩壊フェンスの保護範囲が見つからないことが
+    // ある。一方この時点では、開始フェンス位置と閉じフェンス終端が外側の
+    // protectedRangesと一致することをfindExtendedClosingFenceEndで既に
+    // 確認できている。その確認結果をフラグメント相対の`extended`由来range
+    // として足し、修復側のゲートが通るようにする（pre-scanと修復の
+    // カバレッジを揃えないと黙ってfail-closedになる）。
+    const collectedRanges = collectCollapsedCodeRangesDeep(
+      extendedFragment,
+      extendedTrailing,
+    );
+    const confirmedRange: ProtectedRange = {
+      start: unterminated.startOffset,
+      end: extendedEnd - extension.trailingStart,
+      origin: 'extended',
+    };
     const extendedProtectedRanges = validateProtectedRanges(
-      collectCollapsedCodeRangesDeep(extendedFragment, extendedTrailing),
+      overlapsPartially(confirmedRange, collectedRanges)
+        ? collectedRanges
+        : [...collectedRanges, confirmedRange],
       extendedTrailing.length,
     );
     transformParent(
@@ -1752,17 +1773,39 @@ export async function transformEnhancedMarkdown(
     ),
     escapedHyphenatedTags.length,
   );
-  const renamed = renameKnownUnderscoreTags(
+  // アンダースコアはCommonMarkの有効なHTMLタグ名に使えないため、rename前の
+  // `synced_block`等はhtmlノードにならず、既知タグの吸収を追うpre-scanが
+  // 発火しない。renameは1文字対1文字の置換で長さを変えないので、rename後の
+  // テキストを同じoffset座標系でもう一度pre-scanし、そこで初めて見つかる
+  // 範囲を足す。
+  //
+  // ただし1回目のrename結果をそのまま本処理へ使ってはならない。その時点で
+  // 未保護だったcode本文は既に書き換わっており、あとから範囲を足しても元の
+  // バイト列を回復できない。1回目は構造検出専用のprobeとして捨て、結合した
+  // 範囲で元のテキストからrenameをやり直す。
+  const probeRenamed = renameKnownUnderscoreTags(
     escapedHyphenatedTags,
     initialProtectedRanges,
+  );
+  const probeProtectedRanges = collectCollapsedCodeRangesDeep(
+    parseOnlyProcessor.parse(probeRenamed),
+    probeRenamed,
+  );
+  const combinedProtectedRanges = validateProtectedRanges(
+    mergeProbeProtectedRanges(initialProtectedRanges, probeProtectedRanges),
+    escapedHyphenatedTags.length,
+  );
+  const renamed = renameKnownUnderscoreTags(
+    escapedHyphenatedTags,
+    combinedProtectedRanges,
   );
   const { text: normalized, adjustedProtectedRanges: rawAdjustedRanges } =
     hasUnprotectableZeroWidthSpace
       ? {
           text: renamed,
-          adjustedProtectedRanges: initialProtectedRanges,
+          adjustedProtectedRanges: combinedProtectedRanges,
         }
-      : insertZeroWidthSpaceForBoldFlanking(renamed, initialProtectedRanges);
+      : insertZeroWidthSpaceForBoldFlanking(renamed, combinedProtectedRanges);
   const adjustedProtectedRanges = validateProtectedRanges(
     rawAdjustedRanges,
     normalized.length,
