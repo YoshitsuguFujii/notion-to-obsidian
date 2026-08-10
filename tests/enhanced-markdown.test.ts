@@ -469,23 +469,26 @@ describe('transformEnhancedMarkdown', () => {
     );
   });
 
-  it('拡張終端の手前が空行のみの場合は自然な境界とみなし、後続本文を失わず単一のcodeブロックとして修復される', async () => {
+  it('拡張スキャンで見つかった閉じ候補が後続本文をparagraph途中に吸収する形の場合、兄弟ノードの途中で切り取ることによる情報損失を避けて安全側で未修復のまま保持する', async () => {
     const input =
       '<synced_block url="a">\n<callout>Note</callout>\n</synced_block>\n1. more\n\t```plain text\npublic abstract class Duck{\n\n}\n\t```\nafter fence text.\n';
 
     const output = await transformEnhancedMarkdown(input);
 
-    // Phase 16時点では、拡張終端が独立parseでoffset0から始まらない場合
-    // （paragraph吸収型の閉じフェンス候補が閉じフェンス行の行末を指し、
-    // その直後に改行なしで後続本文が続くケース）は一律fail-closedと
-    // していた。Phase 17で、拡張終端からノード開始までが空行のみ
-    // （ノード間の区切りとして無意味な空白）である場合は依然として
-    // 自然な境界とみなせることを確認し、判定をoffset0限定から緩和した
-    // （findNaturalFenceExtensionEnd）。これにより本ケースも正しく
-    // 単一のcodeブロックへ復元され、"after fence text."も独立した
-    // 段落として失われず保持される。
+    // 拡張終端の候補（confirmedRange.end＝閉じフェンス行の行末）は、
+    // 元文書の真の構造ではparagraphの内部（after fence text.を含む
+    // より大きなparagraphの途中）を指しており、トップレベルのノード
+    // 境界とは一致しない。Phase 17で、独立parseで求めた拡張終端候補が
+    // 元文書全体の再parse結果とも一致するトップレベルノード境界である
+    // ことを二重に確認するガード（isConfirmedTopLevelBoundary）を追加し、
+    // このような真の境界と一致しない候補を採用しないようにした
+    // （offset0限定だったPhase16の安全側判定と同じ結果を維持しつつ、
+    // 独自のconfirmedRange.end基準では見抜けなかった空行区切りの
+    // ケースだけを新たに正しく拾えるようにする）。修復前と同じ
+    // fail-closedの出力になり、"after fence text."を含む本文が
+    // ノードごと失われないことを確認する。
     expect(output).toBe(
-      '> [!note]\n> Note\n\n1. more\n   ```plain text\n   public abstract class Duck{\n\n   }\n   ```\n\nafter fence text.\n',
+      '> [!note]\n> Note\n\n1. more\n   ```plain text\n   ```\n\npublic abstract class Duck{\n\n}\n\\`\\`\\`\nafter fence text.\n',
     );
   });
 

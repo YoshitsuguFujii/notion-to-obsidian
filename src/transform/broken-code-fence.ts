@@ -524,6 +524,15 @@ function collectNestedRangesFromTrailing(
 // 完結していることを確認できた場合のみ、開始フェンス行から閉じフェンス
 // 自然終端までの範囲をprotectedRangesへ追加する。確認できない場合は
 // 何も追加しない（fail-closed）。
+// 既知の制約: このpre-scanは`renameKnownUnderscoreTags`（`synced_block`→
+// `synced-block`等のリネーム）より前の生Markdownに対して実行される。
+// アンダースコア付きタグ名はリネーム前は無効なHTMLタグ名としてただの
+// 地の文になり`html`型ノードとして認識されないため、この分岐が
+// トップレベルで実際に発火するのは主に`callout`（アンダースコアを
+// 含まないため常に有効なタグ名）である。`synced-block`/
+// `synced-block-reference`は、リネーム後に再帰的に呼ばれる経路
+// （collectNestedRangesFromTrailing等、trailing文字列を独立にparseし
+// 直す経路）でのみ検出対象になる。
 function collectExtendedRangeForUnterminatedTrailing(
   trailing: string,
   trailingStart: number,
@@ -643,14 +652,10 @@ export function findNestedUnclosedCalloutOpenHtml(
 ): RootContent | undefined {
   const lastItem = list.children.at(-1);
   const lastChild = lastItem?.children.at(-1);
-  // タグ名の後にwhitespace/`>`/`/`が続くことを要求し、`synced-block`が
-  // `synced-block-reference`のprefixとして誤マッチしないようにする
-  // （Phase 14のrestoreKnownUnderscoreTagsで修正した誤マッチと同型）。
-  const openTagPattern = new RegExp(`^<${tagName}(?:[\\s>/]|$)`, 'iu');
   if (
     lastChild === undefined ||
     lastChild.type !== 'html' ||
-    !openTagPattern.test(lastChild.value.trim()) ||
+    !matchesOwnOpenTag(lastChild.value, tagName) ||
     lastChild.value.toLowerCase().includes(`</${tagName}>`)
   )
     return undefined;
@@ -1153,13 +1158,45 @@ export function findUnterminatedFenceStart(
   return undefined;
 }
 
+// `boundaryEnd`から独立にparseした結果を根拠に算出した候補ノード範囲
+// `[nodeStart, nodeEnd)`（絶対offset。`nodeStart`は`boundaryEnd`より後の
+// 空行区切り分だけ進んだ位置になりうる）が、コンテナ（list/blockquote等）
+// に包まれた継続行の内部を指している場合、独立parseはコンテナ文脈
+// （先頭のマーカーやインデント基準）を失っているため、真の文書全体の
+// parse結果と異なるノード境界を算出しうる（例: リスト項目の継続行だけを
+// 取り出すと、独立parseではリスト外の通常paragraphとして解釈され、真の
+// 終端と食い違う）。これを防ぐため、`fullSourceText`自体をもう一度独立に
+// parseし、そのトップレベル`children`に`[nodeStart, nodeEnd)`と厳密に
+// 一致するpositionを持つノードが実在することを確認できた場合のみ採用
+// する（Phase 17レビュー起点の追加ガード。これにより、独立parseの結果が
+// 真の文書構造と一致することを二重に検証し、コンテナ文脈喪失による境界の
+// ズレを排除する）。
+function isConfirmedTopLevelBoundary(
+  fullSourceText: string,
+  nodeStart: number,
+  nodeEnd: number,
+): boolean {
+  try {
+    const fullTree = fragmentProcessor.parse(fullSourceText);
+    return fullTree.children.some(
+      (child) =>
+        child.position?.start.offset === nodeStart &&
+        child.position.end.offset === nodeEnd,
+    );
+  } catch {
+    return false;
+  }
+}
+
 // あるoffset（`boundaryEnd`）から先を独立にparseし、最初のトップレベル
 // ノードが自然に完結していることを確認できた場合のみ、そのノードの
 // 自然な終端（絶対offset）を返す。「自然に完結」の判定は、`boundaryEnd`
 // からそのノードの開始位置までの間が空行のみ（ノード間の区切りとして
 // 無意味な空白）であることとする（Phase 17でoffset0完全一致から緩和。
 // 空白以外の文字を挟む場合は`boundaryEnd`が何らかのノードの内部を指して
-// いる可能性があり、確認できたとはみなさずundefinedを返す）。
+// いる可能性があり、確認できたとはみなさずundefinedを返す）。加えて、
+// `isConfirmedTopLevelBoundary`で元文書全体のparse結果とも一致することを
+// 確認し、コンテナ文脈喪失によるノード境界のズレを排除する。
 // pre-scan（collectCollapsedCodeRanges、Phase 17のトップレベル自己完結型
 // known-tagノード向け）とfindExtendedClosingFenceEnd（trailing拡張の
 // 確認、Phase 16のlist向け）の両方が同じ「自然な終端の確認」を必要と
@@ -1178,8 +1215,12 @@ function findNaturalFenceExtensionEnd(
       firstStart !== undefined &&
       firstEnd !== undefined &&
       /^[ \t\r\n]*$/u.test(rest.slice(0, firstStart))
-    )
-      return boundaryEnd + firstEnd;
+    ) {
+      const nodeStart = boundaryEnd + firstStart;
+      const extendedEnd = boundaryEnd + firstEnd;
+      if (isConfirmedTopLevelBoundary(fullSourceText, nodeStart, extendedEnd))
+        return extendedEnd;
+    }
   } catch {
     return undefined;
   }
