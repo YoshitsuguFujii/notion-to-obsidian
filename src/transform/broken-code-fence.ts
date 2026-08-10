@@ -511,6 +511,44 @@ function collectNestedRangesFromTrailing(
   }
 }
 
+// トップレベルで開始・閉じタグの両方を自身の中に持つ既知タグhtmlノード
+// （callout/synced-block/synced-block-reference）の後続本文（trailing）を
+// 独立にparseした結果が、崩壊フェンス開始シグネチャ（findUnterminatedFenceStart）
+// で終わっている場合、本来の閉じフェンスはtrailingの境界より後の元文書側に
+// 存在する（階層B、Phase 16の仕組みと同型だが、trailing側の開始・終了が
+// 別ノードに分裂するのではなく、開始ノード自身が既にtrailingとして自己
+// 完結しているケース。実データで確認済み：番号付きリストに包まれない
+// トップレベルのコードフェンスが、callout吸収境界の直後で開始し、閉じ
+// フェンスは元文書側の後続ノードに残る）。trailingの終端（元文書の絶対
+// offset）から先を独立にparseし、最初のトップレベルノードが自然に
+// 完結していることを確認できた場合のみ、開始フェンス行から閉じフェンス
+// 自然終端までの範囲をprotectedRangesへ追加する。確認できない場合は
+// 何も追加しない（fail-closed）。
+function collectExtendedRangeForUnterminatedTrailing(
+  trailing: string,
+  trailingStart: number,
+  trailingEnd: number,
+  fullSourceText: string,
+): ProtectedRange[] {
+  try {
+    const fragment = fragmentProcessor.parse(trailing);
+    const unterminated = findUnterminatedFenceStart(
+      fragment.children,
+      trailing,
+    );
+    if (unterminated === undefined) return [];
+    const openFenceLineAbsoluteStart = trailingStart + unterminated.startOffset;
+    const extendedEnd = findNaturalFenceExtensionEnd(
+      fullSourceText,
+      trailingEnd,
+    );
+    if (extendedEnd === undefined || extendedEnd <= trailingEnd) return [];
+    return [{ start: openFenceLineAbsoluteStart, end: extendedEnd }];
+  } catch {
+    return [];
+  }
+}
+
 // paragraphが「未閉じcallout開始」（開始<callout ...>タグをinline HTML
 // ノードとして含み、そのparagraph内に対応する</callout>を含まない）かを
 // 判定する。enhanced-markdown.tsのunclosedCalloutOpenParagraphと同型の
@@ -554,6 +592,21 @@ export interface CalloutCloseTrailingRange {
 // リスト境界分裂検出はPhase 15でcallout専用からタグ名パラメータ化した。
 export type KnownBlockTagName =
   'callout' | 'synced-block' | 'synced-block-reference';
+
+const KNOWN_BLOCK_TAG_NAMES: readonly KnownBlockTagName[] = [
+  'callout',
+  'synced-block',
+  'synced-block-reference',
+];
+
+// nodeの開始行が、tagName自身の開始タグ（`<tagName ...>`）であるかを
+// 判定する。findNestedUnclosedCalloutOpenHtmlと同じ境界判定
+// （タグ名の後にwhitespace/`>`/`/`を要求し、`synced-block`が
+// `synced-block-reference`のprefixとして誤マッチしないようにする）。
+function matchesOwnOpenTag(value: string, tagName: KnownBlockTagName): boolean {
+  const openTagPattern = new RegExp(`^<${tagName}(?:[\\s>/]|$)`, 'iu');
+  return openTagPattern.test(value.trim());
+}
 
 export function findCalloutCloseTrailingRange(
   sourceText: string,
@@ -628,6 +681,34 @@ export function collectCollapsedCodeRanges(
         }
         index += 2;
         continue;
+      }
+      index += 1;
+      continue;
+    }
+    if (node.type === 'html') {
+      const tagName = KNOWN_BLOCK_TAG_NAMES.find((name) =>
+        matchesOwnOpenTag(node.value, name),
+      );
+      const trailingRange =
+        tagName === undefined
+          ? undefined
+          : findCalloutCloseTrailingRange(sourceText, node, tagName);
+      if (trailingRange !== undefined) {
+        const { trailingStart, trailingEnd } = trailingRange;
+        if (trailingEnd > trailingStart) {
+          const trailing = sourceText.slice(trailingStart, trailingEnd);
+          ranges.push(
+            ...collectNestedRangesFromTrailing(trailing, trailingStart),
+          );
+          ranges.push(
+            ...collectExtendedRangeForUnterminatedTrailing(
+              trailing,
+              trailingStart,
+              trailingEnd,
+              sourceText,
+            ),
+          );
+        }
       }
       index += 1;
       continue;
@@ -1037,14 +1118,31 @@ export interface UnterminatedFenceStart {
   startOffset: number;
 }
 
+// 崩壊フェンス開始の候補ノードを返す。番号付きリストの最後のlistItemの
+// 末尾（findTrailingBrokenCodeStart、Phase 5以来の既存パターン）だけで
+// なく、リストに包まれないトップレベルの裸codeノード自身が崩壊シグ
+// ネチャの開始条件（isEmptyCodeWithLang+isUnclosedFenceLine）を満たす
+// 場合も候補として返す（Phase 17。実データでcallout/synced-blockの
+// HTML吸収境界が、リスト内フェンスだけでなく番号付きリストに包まれない
+// 単独のコードフェンス開始行の直後で終端することが判明したため）。
+function findBrokenCodeFenceStartCandidate(
+  node: RootContent,
+  sourceText: string,
+): Code | undefined {
+  if (isEmptyCodeWithLang(node) && isUnclosedFenceLine(node, sourceText))
+    return node;
+  if (node.type === 'list')
+    return findTrailingBrokenCodeStart(node, sourceText);
+  return undefined;
+}
+
 export function findUnterminatedFenceStart(
   children: readonly RootContent[],
   sourceText: string,
 ): UnterminatedFenceStart | undefined {
   for (let index = children.length - 1; index >= 0; index -= 1) {
     const node = children[index]!;
-    if (node.type !== 'list') continue;
-    const startNode = findTrailingBrokenCodeStart(node, sourceText);
+    const startNode = findBrokenCodeFenceStartCandidate(node, sourceText);
     if (startNode === undefined) continue;
     const rest = children.slice(index + 1);
     if (!rest.every((child) => child.type === 'paragraph')) continue;
@@ -1055,15 +1153,47 @@ export function findUnterminatedFenceStart(
   return undefined;
 }
 
+// あるoffset（`boundaryEnd`）から先を独立にparseし、最初のトップレベル
+// ノードが自然に完結していることを確認できた場合のみ、そのノードの
+// 自然な終端（絶対offset）を返す。「自然に完結」の判定は、`boundaryEnd`
+// からそのノードの開始位置までの間が空行のみ（ノード間の区切りとして
+// 無意味な空白）であることとする（Phase 17でoffset0完全一致から緩和。
+// 空白以外の文字を挟む場合は`boundaryEnd`が何らかのノードの内部を指して
+// いる可能性があり、確認できたとはみなさずundefinedを返す）。
+// pre-scan（collectCollapsedCodeRanges、Phase 17のトップレベル自己完結型
+// known-tagノード向け）とfindExtendedClosingFenceEnd（trailing拡張の
+// 確認、Phase 16のlist向け）の両方が同じ「自然な終端の確認」を必要と
+// するため共通化する。
+function findNaturalFenceExtensionEnd(
+  fullSourceText: string,
+  boundaryEnd: number,
+): number | undefined {
+  try {
+    const rest = fullSourceText.slice(boundaryEnd);
+    const probe = fragmentProcessor.parse(rest);
+    const first = probe.children[0];
+    const firstStart = first?.position?.start.offset;
+    const firstEnd = first?.position?.end.offset;
+    if (
+      firstStart !== undefined &&
+      firstEnd !== undefined &&
+      /^[ \t\r\n]*$/u.test(rest.slice(0, firstStart))
+    )
+      return boundaryEnd + firstEnd;
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 // findUnterminatedFenceStartが検出した崩壊フェンス開始（絶対offset
 // `openFenceLineAbsoluteStart`）に対応する閉じフェンスを、元文書全体
 // （`fullSourceText`）側で探す。事前確定済みの`protectedRanges`
 // （collectCollapsedCodeRangesDeepによるpre-scan結果、元文書の絶対offset
 // 座標系）の中に、この開始位置から始まる確定範囲が見つかった場合のみ
 // （tryRepairIsolatedCodeSignature/tryRepairAbsorbedParagraphSignatureと
-// 同じ判定ロジックで事前に検証済みの範囲）、その範囲の終端から閉じ
-// フェンス自身の自然な吸収終端（その位置を独立にparseした最初の
-// トップレベルノードの終端）を求めて返す。
+// 同じ判定ロジックで事前に検証済みの範囲）、その範囲の終端から
+// findNaturalFenceExtensionEndで自然な終端を求めて返す。
 //
 // confirmedRange.endは、pre-scanの経路2（paragraph吸収型、
 // tryRepairAbsorbedParagraphSignature相当）に一致した場合、
@@ -1074,11 +1204,11 @@ export function findUnterminatedFenceStart(
 // 兄弟ノードの終端までに残っている）。呼び出し元は兄弟ノードを単位に
 // しかスキップできないため、この場合に返り値を採用すると、その後続
 // 本文がノードごと丸ごと失われる（安全不変条件8に抵触）。
-// そのため、confirmedRange.endから独立にparseした最初のトップレベル
-// ノードがoffset0から始まる場合（＝経路1・孤立codeノード型に一致し、
-// 拡張終端がノード自身の自然な終端と一致することを確認できる場合）
-// のみ値を返す。それ以外（経路2一致、parse失敗）はundefinedを返し、
-// 呼び出し元は既存のfail-closedを維持する。
+// findNaturalFenceExtensionEndが「confirmedRange.endからノード開始までが
+// 空行のみ」の場合のみ値を返すことで、この危険な中途半端な位置を除外する
+// （経路2一致でも、対応する閉じフェンス行の直後が本当に空行区切りであれば
+// 安全に拡張できるとPhase 17で判明したため、offset0完全一致限定は撤廃した。
+// 詳細はfindNaturalFenceExtensionEndのコメント参照）。
 export function findExtendedClosingFenceEnd(
   fullSourceText: string,
   openFenceLineAbsoluteStart: number,
@@ -1090,19 +1220,7 @@ export function findExtendedClosingFenceEnd(
       range.start === openFenceLineAbsoluteStart && range.end > boundaryEnd,
   );
   if (confirmedRange === undefined) return undefined;
-  try {
-    const probe = fragmentProcessor.parse(
-      fullSourceText.slice(confirmedRange.end),
-    );
-    const first = probe.children[0];
-    const firstStart = first?.position?.start.offset;
-    const firstEnd = first?.position?.end.offset;
-    if (firstStart === 0 && firstEnd !== undefined)
-      return confirmedRange.end + firstEnd;
-  } catch {
-    return undefined;
-  }
-  return undefined;
+  return findNaturalFenceExtensionEnd(fullSourceText, confirmedRange.end);
 }
 
 export function repairBrokenCodeFences(
