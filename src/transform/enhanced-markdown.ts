@@ -76,6 +76,20 @@ const syncedBlockTagNames = ['synced-block', 'synced-block-reference'] as const;
 const inlineKnownTagNames = ['callout', ...syncedBlockTagNames] as const;
 type InlineKnownTagName = (typeof inlineKnownTagNames)[number];
 
+// 既知タグの閉じタグ位置で本体とtrailingを分離してよいタグ。CommonMarkの
+// HTMLブロックは次の空行まで後続行を無条件に吸収するため、閉じタグ直後に
+// 空行が無いと、本来別ブロックである後続内容が同じhtmlノードへ入り込む。
+// 分離してよいのは、このツール自身が意味を理解して変換する既知タグに限る。
+// 任意のHTML（著者記述のdiv/section/details等）まで広げると、「未知は保持」
+// 「判断できなければfail-closed」という方針を崩すため、明示的なallowlistに
+// 限定する。
+const KNOWN_TRAILING_SPLIT_TAG_NAMES = [
+  ...inlineKnownTagNames,
+  'table',
+] as const;
+type KnownTrailingSplitTagName =
+  (typeof KNOWN_TRAILING_SPLIT_TAG_NAMES)[number];
+
 // `externalProtectedRanges`は、崩壊コードフェンスのcode本文として
 // pre-scan（collectCollapsedCodeRangesDeep）で事前確定した範囲。
 // code/inlineCodeノードとして未認識のため`collectUneditableRanges`の
@@ -514,8 +528,12 @@ function hasCaseInsensitivePrefixAt(
 // 場合は、内容を誤って分割するより元のHTMLを保持する。
 function matchingKnownTagRange(
   value: string,
-  tagName: (typeof inlineKnownTagNames)[number],
+  tagName: KnownTrailingSplitTagName,
 ): KnownTagRange | undefined {
+  // allowlistを型だけでなく実行時にも確認する。この関数は閉じタグ位置で
+  // 本文を分割する唯一の入口であり、将来ここへ別のタグ名が渡された場合に
+  // 「未知のHTMLを閉じタグで自動分割する」挙動へ黙って広がらないようにする。
+  if (!KNOWN_TRAILING_SPLIT_TAG_NAMES.includes(tagName)) return undefined;
   const openingPrefix = `<${tagName}`;
   const closingPrefix = `</${tagName}`;
   if (
@@ -649,7 +667,7 @@ function matchingKnownTagRange(
 // 再parse・修復する設計へ変更した（Phase 12）。
 function knownTagExpansion(
   value: string,
-  tagName: (typeof inlineKnownTagNames)[number],
+  tagName: KnownTrailingSplitTagName,
   valueStartOffset?: number,
 ): KnownTagExpansion | undefined {
   const leadingTrim = value.length - value.trimStart().length;
@@ -658,6 +676,33 @@ function knownTagExpansion(
   if (range === undefined) return undefined;
   const body = trimmed.slice(range.bodyStart, range.closingStart).trim();
   const rawTrailing = trimmed.slice(range.closingEnd);
+  const trailing = rawTrailing.replace(/^\r?\n/u, '');
+  const newlineSkip = rawTrailing.length - trailing.length;
+  if (valueStartOffset === undefined) return { body, trailing };
+  const trailingStart =
+    valueStartOffset + leadingTrim + range.closingEnd + newlineSkip;
+  return { body, trailing, trailingStart };
+}
+
+// tableは本体を既存のstrict parser（tableMarkdown）へそのまま渡すため、
+// bodyへ開始タグと閉じタグを含める。callout/synced-blockは中身だけを渡す
+// 契約なので、knownTagExpansionとは別関数にする。
+//
+// 閉じタグと同じ行に文字が続く形は、Notion Markdown APIの実測（6ページ・
+// `</table>`58件）で1件も観測されていない。正当な出力だと確認できていない
+// 形を推測で分割すると誤った境界で本文を割りうるため、fail-closedにする。
+function splitKnownBlockWithTags(
+  value: string,
+  tagName: KnownTrailingSplitTagName,
+  valueStartOffset?: number,
+): KnownTagExpansion | undefined {
+  const leadingTrim = value.length - value.trimStart().length;
+  const trimmed = value.trim();
+  const range = matchingKnownTagRange(trimmed, tagName);
+  if (range === undefined) return undefined;
+  const body = trimmed.slice(0, range.closingEnd);
+  const rawTrailing = trimmed.slice(range.closingEnd);
+  if (rawTrailing !== '' && !/^\r?\n/u.test(rawTrailing)) return undefined;
   const trailing = rawTrailing.replace(/^\r?\n/u, '');
   const newlineSkip = rawTrailing.length - trailing.length;
   if (valueStartOffset === undefined) return { body, trailing };
@@ -1661,11 +1706,40 @@ function transformParent(
         childIndex = nextChildIndex;
         continue;
       }
-      const table = tableMarkdown(child.value);
-      if (table !== undefined) {
+      // 本体を切り出せても既存のstrict parserが拒否する場合は、trailingの
+      // 分離も行わない。本体を変換できないのにtrailingだけ切り離すと、
+      // 本文の二重出力や欠落を招く経路ができるため、両方まとめて見送る。
+      const tableSplit = splitKnownBlockWithTags(
+        child.value,
+        'table',
+        childStart,
+      );
+      const table =
+        tableSplit === undefined ? undefined : tableMarkdown(tableSplit.body);
+      if (table !== undefined && tableSplit !== undefined) {
         const fragment = unified().use(remarkParse).use(remarkGfm).parse(table);
         for (const node of fragment.children) restoreUnderscoreTagsDeep(node);
         transformed.push(...fragment.children);
+        const fromIndex = childIndex + 1;
+        const expansion = expandTrailingHtmlFragment(
+          tableSplit.trailing,
+          tableSplit.trailingStart === undefined
+            ? undefined
+            : {
+                trailingStart: tableSplit.trailingStart,
+                fullSourceText: sourceText,
+                protectedRanges,
+                alignConsumedEnd: (consumedEnd) =>
+                  alignConsumedSiblings(siblings, fromIndex, consumedEnd)
+                    ?.alignedEnd,
+              },
+        );
+        transformed.push(...expansion.nodes);
+        nextChildIndex = nextIndexAfterConsumed(
+          siblings,
+          fromIndex,
+          expansion.consumedEnd,
+        );
         childIndex = nextChildIndex;
         continue;
       }

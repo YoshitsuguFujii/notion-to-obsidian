@@ -1873,4 +1873,180 @@ describe('transformEnhancedMarkdown', () => {
       '> [!note]\n> first\n\n> [!note]\n> second\n',
     );
   });
+
+  // 以下は、CommonMarkのHTMLブロック(type 6)である<table>が、次の空行まで
+  // 後続行を吸収してしまう形。吸収された内容が同じhtmlノードへ入るため、
+  // tableMarkdownのstrict判定（</table>の後ろに文字が残らないこと）が成立せず
+  // テーブルが変換されない。既知タグの閉じタグ位置で本体とtrailingを分離し、
+  // 本体だけをstrict parserへ渡す。分離してよいのは、このツール自身が意味を
+  // 理解して変換する既知タグに限る（著者記述のHTMLは対象外）。
+  const tableRows =
+    '<tr>\n<td>ドメイン</td>\n<td>必要な行動</td>\n</tr>\n' +
+    '<tr>\n<td>明確系</td>\n<td>ベストプラクティスを適用する</td>\n</tr>\n';
+  const tableHtml = `<table header-row="true">\n${tableRows}</table>\n`;
+  const expectedTable =
+    '| ドメイン | 必要な行動          |\n' +
+    '| ---- | -------------- |\n' +
+    '| 明確系  | ベストプラクティスを適用する |\n';
+
+  it('</table>の直後に空行がある場合は、これまでどおりMarkdownテーブルへ変換される', async () => {
+    const output = await transformEnhancedMarkdown(`${tableHtml}\n次の段落\n`);
+
+    expect(output).toBe(`${expectedTable}\n次の段落\n`);
+  });
+
+  it('</table>の直後に空行がなく段落が続く場合も、テーブルを変換し段落を保持する', async () => {
+    const output = await transformEnhancedMarkdown(`${tableHtml}次の段落\n`);
+
+    expect(output).not.toContain('<table');
+    expect(output).toContain('| ドメイン | 必要な行動          |');
+    expect(output).toContain('次の段落');
+  });
+
+  it('</table>の直後に空行がなく見出しが続く場合、テーブルを変換し見出しとして保持する', async () => {
+    const output = await transformEnhancedMarkdown(
+      `${tableHtml}## 次の見出し\n`,
+    );
+
+    expect(output).not.toContain('<table');
+    expect(output).toContain('| ドメイン | 必要な行動          |');
+    expect(output).toContain('## 次の見出し');
+  });
+
+  it('</table>の直後に空行がなくcalloutが続く場合、テーブルとcalloutの両方が変換される', async () => {
+    const output = await transformEnhancedMarkdown(
+      `${tableHtml}<callout icon="💡">\n注記\n</callout>\n`,
+    );
+
+    expect(output).not.toContain('<table');
+    expect(output).not.toContain('<callout');
+    expect(output).toContain('| ドメイン | 必要な行動          |');
+    expect(output).toContain('> [!note]\n> 注記');
+  });
+
+  it('</table>の直後に空行がなくsynced_blockが続く場合、テーブル変換後にsynced_blockも展開される', async () => {
+    const output = await transformEnhancedMarkdown(
+      `${tableHtml}<synced_block url="https://example.invalid/block">\n共有本文\n</synced_block>\n`,
+    );
+
+    expect(output).not.toContain('<table');
+    expect(output).not.toContain('<synced_block');
+    expect(output).toContain('| ドメイン | 必要な行動          |');
+    expect(output).toContain('共有本文');
+  });
+
+  it('trailingにコードフェンスが含まれる場合、コード本文を1バイトも変更しない', async () => {
+    const output = await transformEnhancedMarkdown(
+      `${tableHtml}説明の段落\n\n` +
+        '```ts\n' +
+        'const a = { b: "**強調ではない**", c: "<synced_block>" };\n' +
+        '```\n',
+    );
+
+    expect(output).toContain('| ドメイン | 必要な行動          |');
+    expect(output).toContain(
+      '```ts\nconst a = { b: "**強調ではない**", c: "<synced_block>" };\n```',
+    );
+  });
+
+  it('trailingが長大でも、テーブル本体だけを切り離し後続本文を1行も失わない', async () => {
+    const trailingLines = Array.from(
+      { length: 60 },
+      (_, index) => `- 項目${index + 1}`,
+    );
+    const output = await transformEnhancedMarkdown(
+      `${tableHtml}## 長い後続\n${trailingLines.join('\n')}\n`,
+    );
+
+    expect(output).toContain('| ドメイン | 必要な行動          |');
+    expect(output).toContain('## 長い後続');
+    for (const line of trailingLines) expect(output).toContain(line);
+  });
+
+  it('切り出したtable本体をstrict parserが拒否する場合は、trailingも分離せずHTML全体を保持する', async () => {
+    // colspanはstrict parserが拒否する。本体を変換できないのにtrailingだけ
+    // 分離すると、本文の二重出力や欠落を招く経路ができるため、分離自体を行わない。
+    const input =
+      '<table header-row="true">\n' +
+      '<tr>\n<td colspan="2">結合セル</td>\n</tr>\n' +
+      '</table>\n' +
+      '次の段落\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('<table header-row="true">');
+    expect(output).toContain('<td colspan="2">結合セル</td>');
+    expect(output).toContain('次の段落');
+    expect(output).not.toContain('| 結合セル |');
+  });
+
+  it('</table>と同じ行に文字が続く場合は分離せずHTML全体を保持する', async () => {
+    // Notion Markdown APIの実測（6ページ・58件）では</table>は必ず行単独で
+    // 出力される。同一行に続く形は正当性を確認できていないためfail-closedにする。
+    const input =
+      '<table header-row="true">\n<tr>\n<td>ドメイン</td>\n</tr>\n</table>次の段落\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('<table header-row="true">');
+    expect(output).toContain('次の段落');
+    expect(output).not.toContain('| ドメイン |');
+  });
+
+  it('入れ子のtableで閉じタグの対応を一意に決められない場合は分離せずHTML全体を保持する', async () => {
+    const input =
+      '<table header-row="true">\n' +
+      '<tr>\n<td>外側</td>\n</tr>\n' +
+      '<table>\n<tr>\n<td>内側</td>\n</tr>\n</table>\n' +
+      '</table>\n' +
+      '次の段落\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('<table header-row="true">');
+    expect(output).toContain('<td>内側</td>');
+    expect(output).toContain('次の段落');
+    expect(output).not.toContain('| 外側 |');
+  });
+
+  it('著者が書いた未知のHTMLブロックは、同じ形でも新しい分離機構の対象にならない', async () => {
+    // allowlistに無いタグは従来どおり。閉じタグで勝手に分割すると
+    // 「未知は保持」という方針を崩す。
+    const input =
+      '<details>\n<summary>詳細</summary>\n本文\n</details>\n次の段落\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('<details>');
+    expect(output).toContain('<summary>詳細</summary>');
+    expect(output).toContain('次の段落');
+  });
+
+  it('実Vault由来の形（tableの直後に空行なしで見出し・リスト・calloutが続く）を完全な出力で固定する', async () => {
+    const input =
+      `${tableHtml}` +
+      '## クネビンフレームワークと複雑性\n' +
+      '- 専門家に相談できるのであれば、それは煩雑系である\n' +
+      '簡潔に定義するならDRY原則への違反。\n' +
+      '<callout icon="💡" color="gray_bg">\n' +
+      '\t重複なく表現されていなければならない\n' +
+      '</callout>\n' +
+      '結合強度の尺度で高い理由は2つ\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe(
+      `${expectedTable}` +
+        '\n' +
+        '## クネビンフレームワークと複雑性\n' +
+        '\n' +
+        '- 専門家に相談できるのであれば、それは煩雑系である\n' +
+        '  簡潔に定義するならDRY原則への違反。\n' +
+        '\n' +
+        '> [!note]\n' +
+        '> 重複なく表現されていなければならない\n' +
+        '\n' +
+        '結合強度の尺度で高い理由は2つ\n',
+    );
+  });
 });

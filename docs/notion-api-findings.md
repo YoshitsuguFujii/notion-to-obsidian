@@ -39,6 +39,27 @@
 - `src/transform/enhanced-markdown.ts` の `tableMarkdown`（table→Markdownテーブル変換）は、この実測に基づき table 直下を「空白・任意のcolgroup・trのみ」と仮定した厳密パーサーで実装しており、`<thead>`/`<tbody>`/`<tfoot>` でラップされた入力は意図的に非対応（変換せず生HTML維持）としている。将来Notion側の出力形式が変わった場合は、この実測結果を更新し、パーサーの許容範囲も合わせて見直すこと。
 - Block API の `table` block では、`table_row.cells` は公式仕様上「rich text配列の配列」（各セル自体がrich text配列）であり、`fallback-block-renderer.ts` の `table` ケースはこの前提（`cells`自体が配列であること・各セルも配列であること・長さが`table_width`と一致すること）を検証してから変換する。満たさない場合は変換せず`unsupported()`へ倒しsidecarへ保全する（API応答の欠損・仕様変更・mock不備を安全側に倒すため）。
 
+### table の外側境界: CommonMark HTML ブロックとしての吸収（実Vault実測・2026-08-11）
+
+前節が table 内部の schema（直下に何が来るか）の実測であるのに対し、これは **`<table>` 要素の外側境界**、すなわち CommonMark が `<table>` をどこまで1つの HTML ブロックとして扱うかの実測である。別の欠陥なので節を分ける。
+
+- `<table>` は CommonMark の HTML ブロック **type 6**（タグ名が既知リストに含まれる）であり、type 7 と同じく **次の空行に到達するまで後続行を無条件に吸収する**。
+- **Notion Markdown API は `</table>` の直後に空行を出力しない。** 実測（6ページ・`</table>` 58件）では次のとおり。
+
+  | 観測項目 | 結果 |
+  |---|---|
+  | `</table>` が行単独で出力される | 58 / 58 |
+  | `</table>` と同一行に他の文字が続く | 0 / 58 |
+  | `</table>` の直後が空行 | **0 / 58** |
+  | `</table>` の直後が非空行 | **58 / 58** |
+  | 入れ子 `<table>` を含むページ | 0 |
+
+- この結果、`<table>` から次の空行までが1つの html ノードへ融合する。実例として1ページで **`<table>` 開始行から次の空行まで292行**が吸収され、その中に見出し・リスト・`<callout>` が丸ごと含まれていた。
+- 融合した html ノードは `tableMarkdown` の strict 判定（`</table>` より後ろに文字が残らないこと）を満たせないため、**テーブルが変換されず、吸収された本文も生のまま出力される**。
+- 影響範囲の実測（実 Vault 全31ファイル、TRANSFORM_VERSION 26 時点）: **13ファイル・未変換 `<table>` 91件**。最大は1ファイル42件。該当ファイルの大半で Markdown テーブル行が0件、つまりそのファイルのテーブルが全滅していた。
+- **「生の `<callout>` が残る」という症状の一部は、この欠陥の二次症状だった。** callout 自体に欠陥があったのではなく、`<table>` が吸収した範囲の中に callout が入っていたため展開経路に載らなかった。症状からの推定では真因に到達できなかった実例である。
+- 対応（TRANSFORM_VERSION 27）: 既知タグの閉じタグ位置で本体と trailing を分離する処理を共通化し、対象へ `table` を加えた。分離対象は `callout` / `synced-block` / `synced-block-reference` / `table` の明示的な allowlist に限定し、HTML ブロック一般へは広げていない（著者記述の HTML や未知タグを閉じタグで自動分割すると「未知は保持」「判断できなければ fail-closed」という方針を崩すため）。`tableMarkdown` の strict 判定自体は変更していない。
+
 ## Enhanced Markdown の既知の変換欠陥（実Vault実測・2026-08-02）
 
 `src/transform/enhanced-markdown.ts`が変換する "Enhanced Markdown" 文字列（Markdown API `retrieveMarkdown`が返す`markdown`フィールドの内容）に、Notion側の出力形式に起因する5件の変換欠陥が実データで確認された。実Vault（notion-to-obsidian管理下、31ファイル）を目視・remark再現テストで実測した。
