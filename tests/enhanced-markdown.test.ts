@@ -2386,6 +2386,17 @@ describe('columnsの境界ケース', () => {
     expect(output).not.toContain('<table');
   });
 
+  it('CRLF改行のcolumns内でも、フェンスを閉じた後の閉じタグを構造として認識する', async () => {
+    const input =
+      '前書き\r\n\r\n<columns>\r\n<column>\r\n```html\r\n</column>\r\n```\r\n本文\r\n</column>\r\n</columns>\r\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).not.toContain('<columns>');
+    expect(output).toContain('本文');
+    expect(output).toContain('</column>');
+  });
+
   it('複数あるtable候補の一つでもstrict tableとして受理されない場合はcolumns全体を保持する', async () => {
     const input =
       '前書き\n\n<columns>\n<column>\n\t\t<table header-row="true">\n<tr>\n<td>A</td>\n</tr>\n\t\t</table>\n</column>\n' +

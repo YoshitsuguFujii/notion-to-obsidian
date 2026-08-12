@@ -8,8 +8,11 @@ export interface Fence {
   length: number;
 }
 
-const openingFencePattern = /^ {0,3}(`{3,}|~{3,})(.*)$/u;
-const closingFencePattern = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u;
+// 呼び出し側が行末を`\n`で分割した場合、CRLFの入力では各行の末尾に`\r`が残る。
+// 閉じフェンスの判定でこれを許容しないと、フェンスが閉じずに以降の行がすべて
+// code領域として扱われる。行の終端記号として受け入れる。
+const openingFencePattern = /^ {0,3}(`{3,}|~{3,})(.*?)\r?$/u;
+const closingFencePattern = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/u;
 
 export function openingFence(line: string): Fence | undefined {
   const match = openingFencePattern.exec(line);
