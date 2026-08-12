@@ -2350,3 +2350,51 @@ describe('columns内のインデント除去', () => {
     expect(output).toContain('<empty-block/>');
   });
 });
+
+describe('columnsの境界ケース', () => {
+  it('CRLF改行でも段落へ吸収されたcolumnsを変換し、前後の本文を保持する', async () => {
+    const input =
+      '会社/部署\r\n<columns>\r\n<column>\r\n本文左\r\n</column>\r\n</columns>\r\n部署\r\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).not.toContain('<columns');
+    expect(output).toContain('会社/部署');
+    expect(output).toContain('本文左');
+    expect(output).toContain('部署');
+  });
+
+  it('自己終了形のcolumnタグは対応関係を確定できないため変換せず本文を保持する', async () => {
+    const input =
+      '前書き\n\n<columns>\n<column/>\n本文\n</column>\n</columns>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('<columns>');
+    expect(output).toContain('<column/>');
+    expect(output).toContain('本文');
+  });
+
+  it('tableの開始タグと終了タグで字下げ幅が異なっても変換する', async () => {
+    const input =
+      '前書き\n\n<columns>\n<column>\n\t<table header-row="true">\n<tr>\n<td>A</td>\n</tr>\n<tr>\n<td>1</td>\n</tr>\n\t\t\t</table>\n</column>\n</columns>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('| A |');
+    expect(output).toContain('| 1 |');
+    expect(output).not.toContain('<table');
+  });
+
+  it('複数あるtable候補の一つでもstrict tableとして受理されない場合はcolumns全体を保持する', async () => {
+    const input =
+      '前書き\n\n<columns>\n<column>\n\t\t<table header-row="true">\n<tr>\n<td>A</td>\n</tr>\n\t\t</table>\n</column>\n' +
+      '<column>\n\t\t<table>\n\t\tテーブルではない本文\n\t\t</table>\n</column>\n</columns>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('<columns>');
+    expect(output).toContain('テーブルではない本文');
+    expect(output).not.toMatch(/^\| A \|/mu);
+  });
+});

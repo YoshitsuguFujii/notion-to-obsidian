@@ -508,7 +508,11 @@ function isColumnOpeningTagLine(trimmed: string): boolean {
   if (!hasCaseInsensitivePrefixAt(trimmed, '<column', 0)) return false;
   if (!hasTagNameBoundary(trimmed, '<column'.length)) return false;
   const tagEnd = htmlTagEnd(trimmed, 0);
-  return tagEnd === trimmed.length - 1;
+  if (tagEnd !== trimmed.length - 1) return false;
+  // 自己終了形は本文を持たないため、後続の`</column>`と対応づけられない。
+  // 開始タグとして受理すると、対応関係を証明できないまま両方の制御行を
+  // 出力から落としてしまう。
+  return !trimmed.slice(0, tagEnd).trimEnd().endsWith('/');
 }
 
 // Notionはcolumn内のtable開始・終了タグを構造インデント付きで出力するが、
@@ -1757,8 +1761,10 @@ function isColumnsOpeningHtmlNode(node: PhrasingContent): boolean {
   );
 }
 
+// 行末までの範囲が空白だけかを判定する。CRLFの場合この範囲の末尾に`\r`が
+// 残るため、行の終端記号として許容する。
 function isBlankSlice(value: string): boolean {
-  return /^[ \t]*$/u.test(value);
+  return /^[ \t]*\r?$/u.test(value);
 }
 
 function absorbedColumnsInParagraph(
