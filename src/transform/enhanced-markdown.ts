@@ -1828,6 +1828,10 @@ function transformedFragmentNodes(source: string): RootContent[] {
   // （内部で崩壊コードフェンスが検出されてもfail-closedとなる既知の制約）。
   transformParent(fragment, source, []);
   for (const node of fragment.children) restoreUnderscoreTagsDeep(node);
+  // 返すノードのpositionはsource基準のoffsetを持つ。呼び出し側は出力用の配列へ
+  // 積むだけにし、以後のoffset判定（alignConsumedSiblings等、元文書基準の絶対
+  // offsetを前提とする処理）へ渡してはならない。座標系が異なるため、渡すと
+  // 消費範囲の丸めが壊れる。
   return fragment.children;
 }
 
