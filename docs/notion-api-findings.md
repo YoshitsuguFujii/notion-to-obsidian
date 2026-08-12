@@ -60,6 +60,65 @@
 - **「生の `<callout>` が残る」という症状の一部は、この欠陥の二次症状だった。** callout 自体に欠陥があったのではなく、`<table>` が吸収した範囲の中に callout が入っていたため展開経路に載らなかった。症状からの推定では真因に到達できなかった実例である。
 - 対応（TRANSFORM_VERSION 27）: 既知タグの閉じタグ位置で本体と trailing を分離する処理を共通化し、対象へ `table` を加えた。分離対象は `callout` / `synced-block` / `synced-block-reference` / `table` の明示的な allowlist に限定し、HTML ブロック一般へは広げていない（著者記述の HTML や未知タグを閉じタグで自動分割すると「未知は保持」「判断できなければ fail-closed」という方針を崩すため）。`tableMarkdown` の strict 判定自体は変更していない。
 
+### columns の構造と外側境界（実データ実測・2026-08-12）
+
+`<columns>` は CommonMark HTML ブロック **type 7**（タグ名が CommonMark の既知タグ一覧に
+無い）に当たり、**段落を中断できない**。直前行が非空だと html ノードにならず段落へ吸収され、
+inline ノードへ分解されて行構造が失われる。
+
+実測（`<columns>` を含むページの全3箇所とも直前行が非空）:
+
+```
+</table>
+会社/部署
+<columns>
+→<column ratio="50">
+→→<table header-row="true">
+<tr>
+<td>会社コード</td>
+</tr>
+→→</table>
+→→<empty-block/>
+→</column>
+```
+
+（`→` はタブ）
+
+判明した性質は3つある。
+
+1. **column 内のインデントは構造的に一貫していない。** `<table>` / `</table>` /
+   `<empty-block/>` の各行だけが2タブで、内部の `<tr>` / `<td>` は行頭から始まる。
+   実測した2つの column では非空行の共通接頭辞が空文字列にしかならず、
+   「共通インデントを除去する」方式は成立しない。
+
+2. **段落へ吸収されると `</columns>` は段落の外へ出る。** 上記を parse すると
+   paragraph は `<table header-row="true">` の途中で終わり、`</columns>` を含む残りは
+   別の html ノードになる。段落の範囲だけを見て切り出すことはできない。
+
+3. **`</table>` の直後に空行が出ない**（別項「table の外側境界」参照）ため、
+   table の分離で生じた trailing が `会社/部署\n<columns>\n…` の形になり、
+   これが段落吸収の入口になる。連鎖はここで止まり、同じ html ノード内の後続 table も
+   すべて生のまま残る。
+
+#### 本ツールでの扱い
+
+段落の inline html ノードを開始位置の候補として使い、その絶対 offset を起点に元文書を
+走査して生のまま切り出す。開始タグ・終了タグが物理行単独であることを要求し、著者が段落中に
+書いたインライン HTML は変換しない。
+
+インデントの除去は `<table>` / `</table>` の2種類の行に限り、**行頭空白を除去した範囲が
+strict table parser に受理されることを事前条件**とする。入力だけからは Notion が出力した
+table か著者が indented code として置いた raw HTML かを判別できないため、
+**columns 内の strict table は Notion の意味構造として扱う**契約を採る。代償として、
+fenced code の外に手書きで置かれた strict table として妥当な raw HTML の保全は保証しない。
+
+#### 既知の制約
+
+columns 内で字下げされた `<empty-block/>` は正規化されず、indented code として
+code block に描画される場合がある。本文の削除・書き換えは行わない。
+`normalizeEmptyBlocks` が「字下げされた空ブロックは変更しない」ことを明示的に保証しており、
+別経路からその方針を崩さないため、変換対象に含めていない。
+
 ## Enhanced Markdown の既知の変換欠陥（実Vault実測・2026-08-02）
 
 `src/transform/enhanced-markdown.ts`が変換する "Enhanced Markdown" 文字列（Markdown API `retrieveMarkdown`が返す`markdown`フィールドの内容）に、Notion側の出力形式に起因する5件の変換欠陥が実データで確認された。実Vault（notion-to-obsidian管理下、31ファイル）を目視・remark再現テストで実測した。
