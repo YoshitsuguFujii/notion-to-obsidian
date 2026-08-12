@@ -1,29 +1,7 @@
-type Fence = {
-  marker: '`' | '~';
-  length: number;
-};
+import { type Fence, closesFence, openingFence } from './fence-scanner.js';
 
 const emptyBlockPattern = /^<empty-block\/>[ \t]*$/u;
 const blankLinePattern = /^[ \t]*$/u;
-const openingFencePattern = /^ {0,3}(`{3,}|~{3,})(.*)$/u;
-const closingFencePattern = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u;
-
-function openingFence(line: string): Fence | undefined {
-  const match = openingFencePattern.exec(line);
-  if (!match) return undefined;
-  const run = match[1]!;
-  const suffix = match[2]!;
-  const marker = run[0] as Fence['marker'];
-  if (marker === '`' && suffix.includes('`')) return undefined;
-  return { marker, length: run.length };
-}
-
-function closesFence(line: string, fence: Fence): boolean {
-  const match = closingFencePattern.exec(line);
-  if (!match) return false;
-  const run = match[1]!;
-  return run[0] === fence.marker && run.length >= fence.length;
-}
 
 export function normalizeEmptyBlocks(markdown: string): string {
   const lineEnding = markdown.includes('\r\n') ? '\r\n' : '\n';
