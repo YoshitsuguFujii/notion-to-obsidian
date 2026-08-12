@@ -86,6 +86,7 @@ type InlineKnownTagName = (typeof inlineKnownTagNames)[number];
 const KNOWN_TRAILING_SPLIT_TAG_NAMES = [
   ...inlineKnownTagNames,
   'table',
+  'columns',
 ] as const;
 type KnownTrailingSplitTagName =
   (typeof KNOWN_TRAILING_SPLIT_TAG_NAMES)[number];
@@ -1695,14 +1696,45 @@ function transformParent(
         childIndex = nextChildIndex;
         continue;
       }
-      const columns = columnsMarkdown(child.value);
-      if (columns !== undefined) {
+      // columnsもtableと同じく、閉じタグ位置で本体とtrailingを分ける。
+      // elementBodyは`</columns>`をlastIndexOfで探すため、分離しないと
+      // 閉じタグ以降に巻き込まれた本文が黙って捨てられる。
+      const columnsSplit = splitKnownBlockWithTags(
+        child.value,
+        'columns',
+        childStart,
+      );
+      const columns =
+        columnsSplit === undefined
+          ? undefined
+          : columnsMarkdown(columnsSplit.body);
+      if (columns !== undefined && columnsSplit !== undefined) {
         const fragment = unified()
           .use(remarkParse)
           .use(remarkGfm)
           .parse(columns);
         for (const node of fragment.children) restoreUnderscoreTagsDeep(node);
         transformed.push(...fragment.children);
+        const fromIndex = childIndex + 1;
+        const expansion = expandTrailingHtmlFragment(
+          columnsSplit.trailing,
+          columnsSplit.trailingStart === undefined
+            ? undefined
+            : {
+                trailingStart: columnsSplit.trailingStart,
+                fullSourceText: sourceText,
+                protectedRanges,
+                alignConsumedEnd: (consumedEnd) =>
+                  alignConsumedSiblings(siblings, fromIndex, consumedEnd)
+                    ?.alignedEnd,
+              },
+        );
+        transformed.push(...expansion.nodes);
+        nextChildIndex = nextIndexAfterConsumed(
+          siblings,
+          fromIndex,
+          expansion.consumedEnd,
+        );
         childIndex = nextChildIndex;
         continue;
       }

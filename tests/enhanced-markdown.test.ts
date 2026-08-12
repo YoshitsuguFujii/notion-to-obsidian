@@ -2022,6 +2022,80 @@ describe('transformEnhancedMarkdown', () => {
     expect(output).toContain('次の段落');
   });
 
+  // columnsも、このツール自身が意味を理解して変換する既知Notion block tagである。
+  // trailing分離を持たないままだと、閉じタグ以降が黙って捨てられ（安全不変条件8
+  // 違反）、さらに同じhtmlノードに続くtableの変換連鎖もそこで止まる。
+  const columnsHtml =
+    '<columns>\n<column>\n本文左\n</column>\n<column>\n本文右\n</column>\n</columns>\n';
+
+  it('</columns>の直後に空行がない場合も、閉じタグ以降の本文を捨てずに保持する', async () => {
+    const output = await transformEnhancedMarkdown(
+      `${columnsHtml}後続の段落\n`,
+    );
+
+    expect(output).not.toContain('<columns');
+    expect(output).toContain('本文左');
+    expect(output).toContain('本文右');
+    expect(output).toContain('後続の段落');
+  });
+
+  it('</columns>の直後に空行がなくtableが続く場合、columnsとtableの両方が変換される', async () => {
+    const output = await transformEnhancedMarkdown(
+      `${columnsHtml}${tableHtml}`,
+    );
+
+    expect(output).not.toContain('<columns');
+    expect(output).not.toContain('<table');
+    expect(output).toContain('本文左');
+    expect(output).toContain('| ドメイン | 必要な行動          |');
+  });
+
+  it('tableの連鎖の途中にcolumnsが挟まっても、後続のtableまで変換が続く', async () => {
+    const output = await transformEnhancedMarkdown(
+      `${tableHtml}${columnsHtml}${tableHtml}`,
+    );
+
+    expect(output).not.toContain('<columns');
+    expect(output).not.toContain('<table');
+    expect(output.match(/^\| ドメイン/gmu)?.length).toBe(2);
+    expect(output).toContain('本文左');
+  });
+
+  it('columnsが段落に吸収されてインライン化した場合は変換できないが、本文は1文字も失わない', async () => {
+    // columnsはCommonMarkのHTMLブロックtype 7に当たり、段落を中断できない。
+    // 直前に空行なしの本文があるとhtmlノードにならず段落へ吸収され、
+    // columnsMarkdownが必要とする生の行構造が失われる。変換はできないが、
+    // 本文を落とさないことは保証する（安全不変条件8）。
+    const output = await transformEnhancedMarkdown(
+      `社員テーブル\n${columnsHtml}部署テーブル\n`,
+    );
+
+    expect(output).toContain('社員テーブル');
+    expect(output).toContain('本文左');
+    expect(output).toContain('本文右');
+    expect(output).toContain('部署テーブル');
+  });
+
+  it('対応する</columns>が無い場合は分離せずHTML全体を保持する', async () => {
+    const input = '<columns>\n<column>\n本文左\n</column>\n後続の段落\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('<columns>');
+    expect(output).toContain('本文左');
+    expect(output).toContain('後続の段落');
+  });
+
+  it('</columns>と同じ行に文字が続く場合は分離せずHTML全体を保持する', async () => {
+    const input =
+      '<columns>\n<column>\n本文左\n</column>\n</columns>後続の段落\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('<columns>');
+    expect(output).toContain('後続の段落');
+  });
+
   it('実Vault由来の形（tableの直後に空行なしで見出し・リスト・calloutが続く）を完全な出力で固定する', async () => {
     const input =
       `${tableHtml}` +
