@@ -9,6 +9,7 @@ import {
   unicodeWhitespace,
 } from 'micromark-util-character';
 import { buildMarkdownTableText } from './table-markdown.js';
+import { fencedCodeLineFlags } from './fence-scanner.js';
 import {
   collectCollapsedCodeRangesDeep,
   findCalloutCloseTrailingRange,
@@ -461,18 +462,135 @@ function formatCallout(openingTag: string, body: string): string {
   return `> [!${type}]${quotedBody ? `\n${quotedBody}` : ''}`;
 }
 
+// columnsの本文行から、columnの制御行だけを取り除いた各columnの内容行を返す。
+// 1文字でも構造として説明できない内容があればundefinedを返す。
+// 行のprefix一致（`startsWith('<column')`）で判定すると`<columnish>`のような
+// 別タグの行まで捨ててしまうため、タグ名境界と対応関係を字句として確認する。
+// fenced code内は本文としてそのまま通し、構造タグの候補として解釈しない。
+function parseStrictColumns(body: string): string[][] | undefined {
+  const lines = body.split('\n');
+  const inFence = fencedCodeLineFlags(lines);
+  const columns: string[][] = [];
+  let current: string[] | undefined;
+
+  for (const [index, line] of lines.entries()) {
+    if (inFence[index] === true) {
+      if (current === undefined) return undefined;
+      current.push(line);
+      continue;
+    }
+    const trimmed = line.trim();
+    if (isColumnOpeningTagLine(trimmed)) {
+      // ネストしたcolumnは構造として認めない。
+      if (current !== undefined) return undefined;
+      current = [];
+      continue;
+    }
+    if (trimmed.toLowerCase() === '</column>') {
+      if (current === undefined) return undefined;
+      columns.push(current);
+      current = undefined;
+      continue;
+    }
+    if (current === undefined) {
+      // column外の空白以外の内容は説明できない。
+      if (trimmed !== '') return undefined;
+      continue;
+    }
+    current.push(line);
+  }
+
+  if (current !== undefined) return undefined;
+  return columns;
+}
+
+function isColumnOpeningTagLine(trimmed: string): boolean {
+  if (!hasCaseInsensitivePrefixAt(trimmed, '<column', 0)) return false;
+  if (!hasTagNameBoundary(trimmed, '<column'.length)) return false;
+  const tagEnd = htmlTagEnd(trimmed, 0);
+  return tagEnd === trimmed.length - 1;
+}
+
+// Notionはcolumn内のtable開始・終了タグを構造インデント付きで出力するが、
+// 内部のtr/tdは行頭から出力する。開始・終了タグだけが字下げされたままだと
+// indented codeとしてparseされ、tableが変換できず本文表示も壊れる。
+// 開始・終了行の行頭空白を落とした範囲が既存のstrict table parserに受理される
+// 場合にだけ、その2行のインデントを除去する。受理を変換の事前条件にすることで、
+// 「著者が意図して字下げした本文」を誤って構造として持ち上げる余地を狭める。
+interface TableDedentPlan {
+  openingIndex: number;
+  closingIndex: number;
+}
+
+function planTableDedent(
+  lines: readonly string[],
+): TableDedentPlan[] | undefined {
+  const inFence = fencedCodeLineFlags(lines);
+  const plans: TableDedentPlan[] = [];
+  let openingIndex: number | undefined;
+
+  for (const [index, line] of lines.entries()) {
+    if (inFence[index] === true) continue;
+    const trimmed = line.trim();
+    if (startsWithTagBoundary(trimmed, 0, 'table')) {
+      const tagEnd = htmlTagEnd(trimmed, 0);
+      if (tagEnd !== trimmed.length - 1) continue;
+      // 対応を確定できない開始タグがあれば「候補なし」として通さず拒否する。
+      if (openingIndex !== undefined) return undefined;
+      openingIndex = index;
+      continue;
+    }
+    if (trimmed.toLowerCase() === '</table>') {
+      if (openingIndex === undefined) return undefined;
+      plans.push({ openingIndex, closingIndex: index });
+      openingIndex = undefined;
+    }
+  }
+  if (openingIndex !== undefined) return undefined;
+  return plans;
+}
+
+function dedentedTableLines(
+  lines: readonly string[],
+  plans: readonly TableDedentPlan[],
+): string[] | undefined {
+  const result = [...lines];
+  for (const plan of plans) {
+    result[plan.openingIndex] = lines[plan.openingIndex]!.trimStart();
+    result[plan.closingIndex] = lines[plan.closingIndex]!.trimStart();
+    // 検証と適用で同じ文字列を使う。ここで受理されなかった候補が1つでもあれば
+    // columns全体を変換しない（先行候補だけ適用して戻せない状態にしない）。
+    const candidate = result
+      .slice(plan.openingIndex, plan.closingIndex + 1)
+      .join('\n');
+    if (parseStrictTable(candidate) === undefined) return undefined;
+  }
+  return result;
+}
+
 function columnsMarkdown(value: string): string | undefined {
   const body = elementBody(value, 'columns');
   if (body === undefined) return undefined;
+  // 入れ子のcolumnsは対応関係を一意に決められないため変換しない。
+  if (/(?:^|\n)\s*<columns[\s>]/iu.test(body)) return undefined;
+
+  const columns = parseStrictColumns(body);
+  if (columns === undefined) return undefined;
+
+  const rendered: string[][] = [];
+  for (const column of columns) {
+    const plans = planTableDedent(column);
+    if (plans === undefined) return undefined;
+    const dedented =
+      plans.length === 0 ? [...column] : dedentedTableLines(column, plans);
+    if (dedented === undefined) return undefined;
+    rendered.push(dedented);
+  }
+
   const output: string[] = [];
-  for (const line of body.split('\n')) {
-    const tag = line.trim().toLowerCase();
-    if (tag.startsWith('<column') && tag.endsWith('>')) continue;
-    if (tag === '</column>') {
-      if (output.at(-1) !== '') output.push('');
-      continue;
-    }
-    output.push(line);
+  for (const column of rendered) {
+    output.push(...column);
+    if (output.at(-1) !== '') output.push('');
   }
   while (output.at(-1) === '') output.pop();
   return output.join('\n');
@@ -1610,6 +1728,103 @@ function joinSplitCallouts(
   return result;
 }
 
+// CommonMarkのHTMLブロックtype 7である`columns`は段落を中断できない。直前行が
+// 非空だと段落へ吸収され、inlineノードへ分解されて`columnsMarkdown`が必要とする
+// 行構造が失われる。段落のinline htmlノードを開始位置の候補として使い、その
+// 絶対offsetを起点に元文書を走査して、生のまま切り出す。閉じ位置はinlineノードの
+// valueからは決めず、既存のmatchingKnownTagRangeへ委ねる（入れ子・コメント・
+// CDATA・属性値・コード範囲の判定を1箇所に保つため）。
+interface AbsorbedColumns {
+  before: string;
+  body: string;
+  // `</columns>`の終端位置（元文書のoffset）。兄弟の消費範囲を丸める基準に使う。
+  closeEnd: number;
+  // `</columns>`の行末の次の位置（元文書のoffset）。trailingの開始位置になる。
+  // trailingの終端は、段落の終端と、吸収された範囲が食い込んだ後続の兄弟
+  // ノードの終端の両方を見て呼び出し側が決める。
+  trailingStart: number;
+}
+
+function isColumnsOpeningHtmlNode(node: PhrasingContent): boolean {
+  if (node.type !== 'html') return false;
+  const value = node.value.trim();
+  if (!hasCaseInsensitivePrefixAt(value, '<columns', 0)) return false;
+  if (!hasTagNameBoundary(value, '<columns'.length)) return false;
+  const tagEnd = htmlTagEnd(value, 0);
+  return (
+    tagEnd === value.length - 1 &&
+    !value.slice(0, tagEnd).trimEnd().endsWith('/')
+  );
+}
+
+function isBlankSlice(value: string): boolean {
+  return /^[ \t]*$/u.test(value);
+}
+
+function absorbedColumnsInParagraph(
+  paragraph: Parent,
+  sourceText: string,
+  protectedRanges: readonly ProtectedRange[],
+): AbsorbedColumns | undefined {
+  const children = paragraph.children as PhrasingContent[];
+  const candidates = children.filter(isColumnsOpeningHtmlNode);
+  // 候補が複数ある段落は、一意に分離して再帰処理できることを示せないため
+  // 変換しない（先頭1件だけ変換して残りを組み直すことはしない）。
+  if (candidates.length !== 1) return undefined;
+
+  const openStart = candidates[0]!.position?.start.offset;
+  const paragraphStart = paragraph.position?.start.offset;
+  const paragraphEnd = paragraph.position?.end.offset;
+  if (
+    openStart === undefined ||
+    paragraphStart === undefined ||
+    paragraphEnd === undefined
+  )
+    return undefined;
+
+  const range = matchingKnownTagRange(sourceText.slice(openStart), 'columns');
+  if (range === undefined) return undefined;
+  const closeEnd = openStart + range.closingEnd;
+  // 吸収された範囲は段落の終端を越えて後続の兄弟ノードへ食い込むことがある。
+  // ここでは越えること自体は許し、どこまで消費したかは呼び出し側が
+  // alignConsumedSiblingsで兄弟の境界へ丸めて確定する。
+
+  // 開始タグ・終了タグが物理行単独であることを要求する。段落の途中に著者が
+  // 書いたインラインHTMLをブロックとして変換してしまわないため。
+  const lineStart = sourceText.lastIndexOf('\n', openStart - 1) + 1;
+  if (!isBlankSlice(sourceText.slice(lineStart, openStart))) return undefined;
+  const nextNewline = sourceText.indexOf('\n', closeEnd);
+  const lineEnd = nextNewline === -1 ? sourceText.length : nextNewline;
+  if (!isBlankSlice(sourceText.slice(closeEnd, lineEnd))) return undefined;
+
+  // 切り出す範囲がpre-scanで確定した保護範囲と交差する場合は、code本文を
+  // 巻き込む可能性を排除できないため変換しない。
+  if (
+    protectedRanges.some(
+      (protectedRange) =>
+        protectedRange.start < closeEnd && openStart < protectedRange.end,
+    )
+  )
+    return undefined;
+
+  return {
+    before: sourceText.slice(paragraphStart, lineStart),
+    body: sourceText.slice(openStart, closeEnd),
+    closeEnd,
+    trailingStart: Math.min(lineEnd + 1, sourceText.length),
+  };
+}
+
+function transformedFragmentNodes(source: string): RootContent[] {
+  const fragment = unified().use(remarkParse).use(remarkGfm).parse(source);
+  // sourceは元文書から切り出した独立文字列で、offsetの基準もsource自身になる。
+  // pre-scanは元文書全体に対してのみ行っているため保護範囲は渡せない
+  // （内部で崩壊コードフェンスが検出されてもfail-closedとなる既知の制約）。
+  transformParent(fragment, source, []);
+  for (const node of fragment.children) restoreUnderscoreTagsDeep(node);
+  return fragment.children;
+}
+
 function transformParent(
   parent: Parent,
   sourceText: string,
@@ -1641,6 +1856,33 @@ function transformParent(
     // この値を書き換える。
     let nextChildIndex = childIndex + 1;
     if (child.type === 'paragraph') {
+      const absorbed = absorbedColumnsInParagraph(
+        child,
+        sourceText,
+        protectedRanges,
+      );
+      const absorbedColumnsText =
+        absorbed === undefined ? undefined : columnsMarkdown(absorbed.body);
+      const consumed =
+        absorbed === undefined
+          ? undefined
+          : alignConsumedSiblings(siblings, childIndex + 1, absorbed.closeEnd);
+      if (
+        absorbed !== undefined &&
+        absorbedColumnsText !== undefined &&
+        consumed !== undefined
+      ) {
+        const paragraphEnd = child.position?.end.offset ?? 0;
+        const regionEnd = Math.max(paragraphEnd, consumed.alignedEnd);
+        const trailing = sourceText.slice(absorbed.trailingStart, regionEnd);
+        if (absorbed.before.trim() !== '')
+          transformed.push(...transformedFragmentNodes(absorbed.before));
+        transformed.push(...transformedFragmentNodes(absorbedColumnsText));
+        if (trailing.trim() !== '')
+          transformed.push(...transformedFragmentNodes(trailing));
+        childIndex = consumed.nextIndex;
+        continue;
+      }
       transformed.push(
         ...prepareInlineExpansionNodes(
           expandInlineKnownTags(child.children),
@@ -1713,6 +1955,12 @@ function transformParent(
           .use(remarkParse)
           .use(remarkGfm)
           .parse(columns);
+        // 中身のtable・callout・synced_block等へ既存の変換を届かせる。
+        // fragmentはcolumns本文を独立に再parseしたものなのでoffsetの基準も
+        // 本文自身になる。pre-scanは元文書全体に対してのみ行っており本文基準の
+        // 座標には対応しないため空配列を渡す（内部で崩壊コードフェンスが
+        // 検出されてもfail-closedとなる。synced_block分岐と同じ既知の制約）。
+        transformParent(fragment, columns, []);
         for (const node of fragment.children) restoreUnderscoreTagsDeep(node);
         transformed.push(...fragment.children);
         const fromIndex = childIndex + 1;

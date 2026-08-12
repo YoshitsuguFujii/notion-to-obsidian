@@ -1233,12 +1233,10 @@ describe('transformEnhancedMarkdown', () => {
     );
   });
 
-  it('columns内にネストしたsynced_blockも元の綴りを保つ', async () => {
+  it('columns内にネストしたsynced_blockを本文として展開する', async () => {
     const input =
       '<columns>\n<column>\n<synced_block url="https://example.com">Body</synced_block>\n</column>\n</columns>';
-    await expect(transformEnhancedMarkdown(input)).resolves.toBe(
-      '<synced_block url="https://example.com">Body</synced_block>\n',
-    );
+    await expect(transformEnhancedMarkdown(input)).resolves.toBe('Body\n');
   });
 
   it('callout内にネストしたsynced_blockを本文として展開する', async () => {
@@ -2061,15 +2059,15 @@ describe('transformEnhancedMarkdown', () => {
     expect(output).toContain('本文左');
   });
 
-  it('columnsが段落に吸収されてインライン化した場合は変換できないが、本文は1文字も失わない', async () => {
-    // columnsはCommonMarkのHTMLブロックtype 7に当たり、段落を中断できない。
-    // 直前に空行なしの本文があるとhtmlノードにならず段落へ吸収され、
-    // columnsMarkdownが必要とする生の行構造が失われる。変換はできないが、
-    // 本文を落とさないことは保証する（安全不変条件8）。
+  it('直前に空行が無く段落へ吸収されたcolumnsも変換し、前後の本文を保持する', async () => {
+    // columnsはCommonMarkのHTMLブロックtype 7に当たり段落を中断できないため、
+    // 直前に空行が無いとhtmlノードにならず段落へ吸収される。段落から生のoffsetで
+    // 切り出すことで、この形でも変換できる。
     const output = await transformEnhancedMarkdown(
       `社員テーブル\n${columnsHtml}部署テーブル\n`,
     );
 
+    expect(output).not.toContain('<columns');
     expect(output).toContain('社員テーブル');
     expect(output).toContain('本文左');
     expect(output).toContain('本文右');
@@ -2122,5 +2120,233 @@ describe('transformEnhancedMarkdown', () => {
         '\n' +
         '結合強度の尺度で高い理由は2つ\n',
     );
+  });
+});
+
+// Notionのcolumnsは、直前に空行が無いとCommonMarkのHTMLブロックtype 7として
+// 段落へ吸収され、columnsMarkdownが必要とする行構造を失う。段落から生のoffsetで
+// 切り出し、内部を再帰変換し、構造タグ行のインデントだけを落とすことで変換する。
+// 変換対象を「columns内のstrict table」に限る契約を採っており、fenced codeの外に
+// 手書きで置かれたstrict tableとして妥当なraw HTMLの保全は保証しない。
+describe('段落へ吸収されたcolumnsの変換', () => {
+  // 実データと同じインデント分布。開始・終了タグだけが構造インデントを持ち、
+  // 内部のtr/tdは行頭から始まる。
+  const realShapeColumns =
+    '<columns>\n' +
+    '\t<column ratio="50">\n' +
+    '\t\t<table header-row="true">\n' +
+    '<tr>\n<td>会社コード</td>\n<td>会社名</td>\n</tr>\n' +
+    '<tr>\n<td>C0001</td>\n<td>A商事</td>\n</tr>\n' +
+    '\t\t</table>\n' +
+    '\t</column>\n' +
+    '\t<column ratio="50">\n' +
+    '\t\t<table header-row="true">\n' +
+    '<tr>\n<td>部署コード</td>\n<td>部署名</td>\n</tr>\n' +
+    '<tr>\n<td>D01</td>\n<td>開発</td>\n</tr>\n' +
+    '\t\t</table>\n' +
+    '\t</column>\n' +
+    '</columns>\n';
+
+  const simpleColumns =
+    '<columns>\n<column>\n本文左\n</column>\n<column>\n本文右\n</column>\n</columns>\n';
+
+  it('直前に空行が無く段落へ吸収された場合も、columnsを変換して前後の本文を保持する', async () => {
+    const output = await transformEnhancedMarkdown(
+      `社員テーブル\n${simpleColumns}部署テーブル\n`,
+    );
+
+    expect(output).not.toContain('<columns');
+    expect(output).not.toContain('<column>');
+    expect(output).toContain('社員テーブル');
+    expect(output).toContain('本文左');
+    expect(output).toContain('本文右');
+    expect(output).toContain('部署テーブル');
+  });
+
+  it('開始・終了タグだけが字下げされ内部のtr/tdが行頭から始まるtableを2つとも変換する', async () => {
+    const output = await transformEnhancedMarkdown(
+      `会社/部署\n${realShapeColumns}`,
+    );
+
+    expect(output).toBe(
+      '会社/部署\n' +
+        '\n' +
+        '| 会社コード | 会社名 |\n' +
+        '| ----- | --- |\n' +
+        '| C0001 | A商事 |\n' +
+        '\n' +
+        '| 部署コード | 部署名 |\n' +
+        '| ----- | --- |\n' +
+        '| D01   | 開発  |\n',
+    );
+  });
+
+  it('段落へ吸収されたcolumnsの後に続くtableも変換される', async () => {
+    const output = await transformEnhancedMarkdown(
+      `会社/部署\n${realShapeColumns}社員\n` +
+        '<table header-row="true">\n' +
+        '<tr>\n<td>社員コード</td>\n</tr>\n' +
+        '<tr>\n<td>E01</td>\n</tr>\n' +
+        '</table>\n',
+    );
+
+    expect(output).not.toContain('<table');
+    expect(output.match(/^\| 会社コード/gmu)?.length).toBe(1);
+    expect(output.match(/^\| 部署コード/gmu)?.length).toBe(1);
+    expect(output.match(/^\| 社員コード/gmu)?.length).toBe(1);
+  });
+
+  it('columns内のcalloutは展開後も既存のEnhanced Markdown変換が適用される', async () => {
+    const output = await transformEnhancedMarkdown(
+      '前書き\n<columns>\n<column>\n<callout icon="💡" color="gray_bg">\n注意点\n</callout>\n</column>\n</columns>\n',
+    );
+
+    expect(output).toContain('> [!note]');
+    expect(output).toContain('注意点');
+    expect(output).not.toContain('<callout');
+  });
+
+  it('段落へ吸収されたcolumnsでもコード内の既知タグ表記を書き換えない', async () => {
+    const input =
+      '前置き\n<columns>\n<column>\n`<synced-block-reference>`\n\n```text\n<synced_block url="https://example.com">\n```\n</column>\n</columns>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('`<synced-block-reference>`');
+    expect(output).toContain(
+      '```text\n<synced_block url="https://example.com">\n```',
+    );
+  });
+});
+
+describe('columnsを変換せず本文を保持する条件', () => {
+  const preserved = async (input: string): Promise<string> => {
+    const output = await transformEnhancedMarkdown(input);
+    return output;
+  };
+
+  it('段落の行の途中で開始するcolumnsは変換せず本文をすべて保持する', async () => {
+    const input = '説明文 <columns><column>左</column></columns> 続き\n';
+
+    const output = await preserved(input);
+
+    expect(output).toContain('説明文');
+    expect(output).toContain('左');
+    expect(output).toContain('続き');
+    expect(output).toContain('<columns>');
+  });
+
+  it('タグ名が一致しないcolumnishは変換せず本文をすべて保持する', async () => {
+    const input =
+      '前書き\n<columns>\n<columnish>\n本文\n</columnish>\n</columns>\n';
+
+    const output = await preserved(input);
+
+    expect(output).toContain('<columnish>');
+    expect(output).toContain('本文');
+  });
+
+  it('column開始タグが閉じられていない場合は変換せず本文をすべて保持する', async () => {
+    const input = '前書き\n<columns>\n<column>\n本文\n</columns>\n';
+
+    const output = await preserved(input);
+
+    expect(output).toContain('<columns>');
+    expect(output).toContain('<column>');
+    expect(output).toContain('本文');
+  });
+
+  it('column外に非空のテキストがある場合は変換せず本文をすべて保持する', async () => {
+    const input =
+      '前書き\n<columns>\ncolumn外の本文\n<column>\n本文\n</column>\n</columns>\n';
+
+    const output = await preserved(input);
+
+    expect(output).toContain('column外の本文');
+    expect(output).toContain('<columns>');
+  });
+
+  it('入れ子のcolumnsは変換せず本文をすべて保持する', async () => {
+    const input =
+      '前書き\n<columns>\n<column>\n<columns>\n<column>\n内側\n</column>\n</columns>\n</column>\n</columns>\n';
+
+    const output = await preserved(input);
+
+    expect(output).toContain('内側');
+    expect(output.match(/<columns>/gu)?.length).toBe(2);
+  });
+
+  it('段落にcolumns候補が複数ある場合は変換せず本文をすべて保持する', async () => {
+    const input =
+      '前書き\n<columns>\n<column>\n左1\n</column>\n</columns>\n<columns>\n<column>\n左2\n</column>\n</columns>\n';
+
+    const output = await preserved(input);
+
+    expect(output).toContain('左1');
+    expect(output).toContain('左2');
+  });
+
+  it('コメント内の偽の閉じタグでは分離せず本文をすべて保持する', async () => {
+    const input =
+      '前書き\n<columns>\n<column>\n<!-- </columns> -->\n本文\n</column>\n</columns>\n';
+
+    const output = await preserved(input);
+
+    expect(output).toContain('本文');
+    expect(output).toContain('<!-- </columns> -->');
+  });
+});
+
+describe('columns内のインデント除去', () => {
+  it('コードフェンス内の閉じタグに見える行を削除せず保持する', async () => {
+    const input =
+      '前書き\n\n<columns>\n<column>\n```html\n<table>\n</column>\n```\n</column>\n</columns>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('```html\n<table>\n</column>\n```');
+  });
+
+  it('意図的に字下げされたコードブロック内のtableタグはインデントを変えずに保持する', async () => {
+    const input =
+      '前書き\n\n<columns>\n<column>\n    <table>\n    not a Notion table\n    </table>\n</column>\n</columns>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('<columns>');
+    expect(output).toContain('    <table>');
+    expect(output).toContain('    not a Notion table');
+    expect(output).toContain('    </table>');
+    expect(output).not.toMatch(/^\|/mu);
+  });
+
+  it('字下げされたtableがstrict tableとして受理されない場合はcolumns全体を保持する', async () => {
+    const input =
+      '前書き\n\n<columns>\n<column>\n\t\t<table>\n\t\tテーブルではない本文\n\t\t</table>\n</column>\n</columns>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('<columns>');
+    expect(output).toContain('テーブルではない本文');
+  });
+
+  it('先頭がネストリストのcolumnsはリストのインデントを変えずに保持する', async () => {
+    const input =
+      '前書き\n\n<columns>\n<column>\n\t- ネストしたリスト\n通常の本文\n</column>\n</columns>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('ネストしたリスト');
+    expect(output).toContain('通常の本文');
+  });
+
+  it('字下げされたempty-blockは正規化せずバイト単位で保持する', async () => {
+    const input =
+      '前書き\n\n<columns>\n<column>\n\t\t<table header-row="true">\n<tr>\n<td>A</td>\n</tr>\n<tr>\n<td>1</td>\n</tr>\n\t\t</table>\n\t\t<empty-block/>\n</column>\n</columns>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('| A |');
+    expect(output).toContain('<empty-block/>');
   });
 });
