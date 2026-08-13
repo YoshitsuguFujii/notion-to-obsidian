@@ -154,23 +154,48 @@ function pageElementTag(value: string): PageElementTag | undefined {
   return undefined;
 }
 
+interface PageElementReplacement {
+  value: string;
+  // 置換すべき範囲の終端。html ノードの value 先頭からの相対offsetで、閉じタグの
+  // 終わりを指す。CommonMarkのHTMLブロックは空行まで後続行を吸収するため、閉じタグの
+  // 後に別の本文が同じノードへ混入する。ノード全体を範囲にするとその本文を失う。
+  end: number;
+}
+
+// 開始タグの後にある最初の `</tag>` の開始位置。page 要素は入れ子にならないため、
+// 最後ではなく最初の閉じタグが対応する相手である。1つのノードへ複数の page 要素が
+// 混入した場合、最後を選ぶと間の要素ごと1つのWikiLinkへ潰れる。
+function firstClosingTagStart(
+  value: string,
+  tag: PageElementTag,
+  from: number,
+): number | undefined {
+  const found = value.toLowerCase().indexOf(`</${tag}>`, from);
+  return found === -1 ? undefined : found;
+}
+
 function completePageElement(
   value: string,
   paths: ReadonlyMap<string, string>,
   insideTableCell: boolean,
-): string | undefined {
+): PageElementReplacement | undefined {
+  const leadingTrim = value.length - value.trimStart().length;
   const trimmed = value.trim();
   const tag = pageElementTag(trimmed);
   if (!tag) return undefined;
   const openingEnd = trimmed.indexOf('>');
-  const closingStart = trimmed.toLowerCase().lastIndexOf(`</${tag}>`);
-  if (openingEnd === -1 || closingStart < openingEnd) return undefined;
+  if (openingEnd === -1) return undefined;
+  const closingStart = firstClosingTagStart(trimmed, tag, openingEnd + 1);
+  if (closingStart === undefined) return undefined;
   const openingTag = trimmed.slice(0, openingEnd + 1);
   const path = resolveUrl(attributeValue(openingTag, 'url'), paths);
   if (!path) return undefined;
   const body = trimmed.slice(openingEnd + 1, closingStart);
   const parsed = unified().use(remarkParse).parse(body);
-  return wikiLink(path, nodeText(parsed), insideTableCell);
+  return {
+    value: wikiLink(path, nodeText(parsed), insideTableCell),
+    end: leadingTrim + closingStart + `</${tag}>`.length,
+  };
 }
 
 interface Span {
@@ -247,7 +272,11 @@ function collectReplacements(
           insideTableCell,
         );
         if (complete !== undefined) {
-          replacements.push({ ...span, value: complete });
+          replacements.push({
+            start: span.start,
+            end: span.start + complete.end,
+            value: complete.value,
+          });
           continue;
         }
         const selfClosing = selfClosingPageElement(

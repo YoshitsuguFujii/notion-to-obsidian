@@ -453,6 +453,45 @@ describe('resolveInternalLinks', () => {
     ).resolves.toBe(markdown);
   });
 
+  it('閉じタグの後に続く本文を残したまま mention-page を WikiLink へ変換する', async () => {
+    // HTMLブロックは空行まで後続行を吸収するため、閉じタグ直後の本文も同じノードへ
+    // 混入する。置換範囲を閉じタグの終わりまでに限り、後続本文を失わない。
+    const markdown = [
+      '',
+      '<mention-page url="https://app.notion.com/p/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">',
+      'ラベル',
+      '</mention-page>',
+      '閉じタグの後に続く本文',
+      '',
+    ].join('\n');
+
+    await expect(
+      resolveInternalLinks(
+        markdown,
+        new Map([['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Target.md']]),
+      ),
+    ).resolves.toBe('\n[[Target|ラベル]]\n閉じタグの後に続く本文\n');
+  });
+
+  it('閉じタグの後に続く複数行の本文をすべて残す', async () => {
+    const markdown = [
+      '',
+      '<mention-page url="https://app.notion.com/p/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">',
+      'ラベル',
+      '</mention-page>',
+      '一行目',
+      '二行目',
+      '',
+    ].join('\n');
+
+    await expect(
+      resolveInternalLinks(
+        markdown,
+        new Map([['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Target.md']]),
+      ),
+    ).resolves.toBe('\n[[Target|ラベル]]\n一行目\n二行目\n');
+  });
+
   it('テーブル外の link は従来どおりエスケープしない WikiLink へ変換する', async () => {
     const markdown =
       '[Page](https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)';
