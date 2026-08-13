@@ -102,7 +102,7 @@ describe('resolveInternalLinks', () => {
       '<mention-page url="https://www.notion.so/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb">Mention</mention-page>.';
 
     await expect(resolveInternalLinks(markdown, paths)).resolves.toBe(
-      '[[Parent/Page|Page]] and [[Mentioned|Mention]].\n',
+      '[[Parent/Page|Page]] and [[Mentioned|Mention]].',
     );
   });
 
@@ -146,7 +146,7 @@ describe('resolveInternalLinks', () => {
         markdown,
         new Map([['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Database/Row.md']]),
       ),
-    ).resolves.toBe('[[Database/Row|Related row]]\n');
+    ).resolves.toBe('[[Database/Row|Related row]]');
   });
 
   it('GFM テーブルのセル内 link は、区切りの | をエスケープした WikiLink へ変換する（テーブルの列が壊れないように）', async () => {
@@ -181,6 +181,191 @@ describe('resolveInternalLinks', () => {
     expect(result.trim().split('\n')).toHaveLength(3);
   });
 
+  it('リンク解決の対象でない本文を、リンク解決の前後でバイト単位に保持する', async () => {
+    // リンク解決はWikiLinkの置換だけを行い、それ以外の本文へ触れない。
+    // Obsidian独自記法（callout・ハイライト）と行構造がそのまま残ることを仕様とする。
+    const markdown = [
+      '> [!note]',
+      '> 注意点の本文',
+      '',
+      '==ハイライト==',
+      '',
+      '> 1. 引用の中の番号付き見出し',
+      '',
+      '- 箇条書き',
+      '    <empty-block/>',
+      '',
+      '[Page](https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)',
+    ].join('\n');
+
+    const result = await resolveInternalLinks(
+      markdown,
+      new Map([['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Internal.md']]),
+    );
+
+    expect(result).toBe(
+      markdown.replace(
+        '[Page](https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)',
+        '[[Internal|Page]]',
+      ),
+    );
+  });
+
+  it('解決できるリンクが1つも無い本文を、そのまま返す', async () => {
+    const markdown = '> [!warning]\n> 本文\n\n[External](https://example.com/)';
+
+    await expect(resolveInternalLinks(markdown, new Map())).resolves.toBe(
+      markdown,
+    );
+  });
+
+  it('強調・inline code・画像を含む link のラベルを平文へ均して alias にする', async () => {
+    const markdown =
+      '[**強い** `code` ![alt](i.png)](https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)';
+
+    await expect(
+      resolveInternalLinks(
+        markdown,
+        new Map([['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Internal.md']]),
+      ),
+    ).resolves.toBe('[[Internal|強い code alt]]');
+  });
+
+  it('ラベルが空の link は、パス末尾のファイル名を alias にする', async () => {
+    const markdown =
+      '[](https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)';
+
+    await expect(
+      resolveInternalLinks(
+        markdown,
+        new Map([
+          ['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Parent/Internal.md'],
+        ]),
+      ),
+    ).resolves.toBe('[[Parent/Internal|Internal]]');
+  });
+
+  it('開始タグと終了タグが別の段落に分かれた mention-page を、両タグを含む範囲ごと WikiLink へ変換する', async () => {
+    const markdown = [
+      '<mention-page url="https://www.notion.so/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb">',
+      '',
+      'ラベル',
+      '',
+      '</mention-page>',
+    ].join('\n');
+
+    await expect(
+      resolveInternalLinks(
+        markdown,
+        new Map([['bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'Mentioned.md']]),
+      ),
+    ).resolves.toBe('[[Mentioned|ラベル]]');
+  });
+
+  it('終了タグの無い mention-page は変換せず、元の文字列を残す', async () => {
+    const markdown =
+      '<mention-page url="https://www.notion.so/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb">ラベル';
+
+    await expect(
+      resolveInternalLinks(
+        markdown,
+        new Map([['bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'Mentioned.md']]),
+      ),
+    ).resolves.toBe(markdown);
+  });
+
+  it('fenced code 内の mention-page タグは変換せず、元の文字列を残す', async () => {
+    const markdown = [
+      '```html',
+      '<mention-page url="https://www.notion.so/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb">ラベル</mention-page>',
+      '```',
+    ].join('\n');
+
+    await expect(
+      resolveInternalLinks(
+        markdown,
+        new Map([['bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'Mentioned.md']]),
+      ),
+    ).resolves.toBe(markdown);
+  });
+
+  it('同じ段落に複数の link がある場合、いずれも取りこぼさず変換する', async () => {
+    const markdown =
+      'A [One](https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) B ' +
+      '[Two](https://www.notion.so/bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb) C';
+
+    await expect(
+      resolveInternalLinks(
+        markdown,
+        new Map([
+          ['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'One.md'],
+          ['bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'Two.md'],
+        ]),
+      ),
+    ).resolves.toBe('A [[One|One]] B [[Two|Two]] C');
+  });
+
+  it('autolink 形式で書かれた Notion URL も WikiLink へ変換する', async () => {
+    const markdown =
+      'see <https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa> end';
+
+    await expect(
+      resolveInternalLinks(
+        markdown,
+        new Map([['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Internal.md']]),
+      ),
+    ).resolves.toBe(
+      'see [[Internal|https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]] end',
+    );
+  });
+
+  it('解決できる link の中に mention-page がある場合、外側の link の変換だけを適用する', async () => {
+    const markdown =
+      '[<mention-page url="https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">X</mention-page>]' +
+      '(https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)';
+
+    await expect(
+      resolveInternalLinks(
+        markdown,
+        new Map([['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Target.md']]),
+      ),
+    ).resolves.toBe('[[Target|X]]');
+  });
+
+  it('外側の link が解決できない場合、その中の mention-page を変換する', async () => {
+    const markdown =
+      '[<mention-page url="https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">X</mention-page>]' +
+      '(https://example.com/)';
+
+    const result = await resolveInternalLinks(
+      markdown,
+      new Map([['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Target.md']]),
+    );
+
+    expect(result).toContain('[[Target|X]]');
+    expect(result).toContain('(https://example.com/)');
+  });
+
+  it('終了タグが開始タグと同じ親の兄弟でない mention-page は変換せず、元の文字列を残す', async () => {
+    // 開始タグはリスト項目の中、終了タグはリストの外にある。範囲を結合すると
+    // 間のリスト構造ごと1つの WikiLink へ潰れるため、変換しない。
+    const markdown = [
+      '- <mention-page url="https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">',
+      '',
+      'ラベル',
+      '',
+      '</mention-page>',
+      '',
+    ].join('\n');
+
+    await expect(
+      resolveInternalLinks(
+        markdown,
+        new Map([['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Target.md']]),
+      ),
+    ).resolves.toBe(markdown);
+  });
+
   it('テーブル外の link は従来どおりエスケープしない WikiLink へ変換する', async () => {
     const markdown =
       '[Page](https://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)';
@@ -190,6 +375,6 @@ describe('resolveInternalLinks', () => {
         markdown,
         new Map([['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Internal.md']]),
       ),
-    ).resolves.toBe('[[Internal|Page]]\n');
+    ).resolves.toBe('[[Internal|Page]]');
   });
 });

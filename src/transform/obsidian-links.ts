@@ -1,10 +1,9 @@
 import type { PlannedResourcePath } from '../domain/path-plan.js';
-import type { Nodes, Root } from 'mdast';
+import type { Nodes } from 'mdast';
 import type { Parent } from 'unist';
-import { unified, type Plugin } from 'unified';
+import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
-import remarkStringify from 'remark-stringify';
 import { DomainError } from '../errors.js';
 import {
   extractNotionIdFromPathSegment,
@@ -74,11 +73,11 @@ function wikiLink(
   expectedPath: string,
   label: string,
   insideTableCell: boolean,
-): Nodes {
+): string {
   const path = wikiPath(expectedPath);
   const alias = wikiAlias(label.trim() || path.split('/').at(-1) || path);
   const delimiter = insideTableCell ? '\\|' : '|';
-  return { type: 'html', value: `[[${path}${delimiter}${alias}]]` };
+  return `[[${path}${delimiter}${alias}]]`;
 }
 
 function nodeText(node: Nodes): string {
@@ -148,7 +147,7 @@ function completePageElement(
   value: string,
   paths: ReadonlyMap<string, string>,
   insideTableCell: boolean,
-): Nodes | undefined {
+): string | undefined {
   const trimmed = value.trim();
   const tag = pageElementTag(trimmed);
   if (!tag) return undefined;
@@ -163,79 +162,157 @@ function completePageElement(
   return wikiLink(path, nodeText(parsed), insideTableCell);
 }
 
-function transformParent(
+interface Span {
+  start: number;
+  end: number;
+}
+
+interface Replacement extends Span {
+  value: string;
+}
+
+function nodeSpan(node: Nodes): Span | undefined {
+  const start = node.position?.start.offset;
+  const end = node.position?.end.offset;
+  if (start === undefined || end === undefined || start >= end)
+    return undefined;
+  return { start, end };
+}
+
+// html ノードは、その position が元文書の該当範囲と一致していて初めて置換範囲として
+// 使える。一致を確認できないノードは、範囲を誤って本文を潰すより変換しない方を選ぶ。
+function verifiedHtmlSpan(node: Nodes, markdown: string): Span | undefined {
+  if (node.type !== 'html') return undefined;
+  const span = nodeSpan(node);
+  if (!span) return undefined;
+  return markdown.slice(span.start, span.end) === node.value ? span : undefined;
+}
+
+function collectReplacements(
   parent: Parent,
+  markdown: string,
   paths: ReadonlyMap<string, string>,
-  insideTableCell = false,
+  insideTableCell: boolean,
+  replacements: Replacement[],
 ): void {
   const children = parent.children as Nodes[];
-  const transformed: Nodes[] = [];
   for (let index = 0; index < children.length; index += 1) {
     const child = children[index];
     if (!child) continue;
     if (child.type === 'link') {
       const path = resolveUrl(child.url, paths);
-      if (path) {
-        transformed.push(wikiLink(path, nodeText(child), insideTableCell));
+      const span = nodeSpan(child);
+      if (path && span) {
+        replacements.push({
+          ...span,
+          value: wikiLink(path, nodeText(child), insideTableCell),
+        });
         continue;
       }
     }
     if (child.type === 'html') {
-      const complete = completePageElement(child.value, paths, insideTableCell);
-      if (complete) {
-        transformed.push(complete);
-        continue;
-      }
-      const tag = pageElementTag(child.value);
-      if (tag) {
-        const closingIndex = children.findIndex(
-          (candidate, candidateIndex) =>
-            candidateIndex > index &&
-            candidate.type === 'html' &&
-            candidate.value.toLowerCase() === `</${tag}>`,
+      const span = verifiedHtmlSpan(child, markdown);
+      if (span) {
+        const complete = completePageElement(
+          child.value,
+          paths,
+          insideTableCell,
         );
-        const path = resolveUrl(attributeValue(child.value, 'url'), paths);
-        if (closingIndex > index && path) {
-          const label = children
-            .slice(index + 1, closingIndex)
-            .map(nodeText)
-            .join('');
-          transformed.push(wikiLink(path, label, insideTableCell));
-          index = closingIndex;
+        if (complete !== undefined) {
+          replacements.push({ ...span, value: complete });
           continue;
+        }
+        const tag = pageElementTag(child.value);
+        if (tag) {
+          const closingIndex = children.findIndex(
+            (candidate, candidateIndex) =>
+              candidateIndex > index &&
+              candidate.type === 'html' &&
+              candidate.value.toLowerCase() === `</${tag}>`,
+          );
+          const closing =
+            closingIndex > index ? children[closingIndex] : undefined;
+          const closingSpan = closing
+            ? verifiedHtmlSpan(closing, markdown)
+            : undefined;
+          const path = resolveUrl(attributeValue(child.value, 'url'), paths);
+          if (closingSpan && path) {
+            const label = children
+              .slice(index + 1, closingIndex)
+              .map(nodeText)
+              .join('');
+            replacements.push({
+              start: span.start,
+              end: closingSpan.end,
+              value: wikiLink(path, label, insideTableCell),
+            });
+            index = closingIndex;
+            continue;
+          }
         }
       }
     }
     if ('children' in child && Array.isArray(child.children)) {
-      transformParent(
+      collectReplacements(
         child,
+        markdown,
         paths,
         insideTableCell || child.type === 'tableCell',
+        replacements,
       );
     }
-    transformed.push(child);
   }
-  parent.children = transformed;
 }
 
-function internalLinks(paths: ReadonlyMap<string, string>): Plugin<[], Root> {
-  return () => (tree) => transformParent(tree, paths);
+function applyReplacements(
+  markdown: string,
+  replacements: readonly Replacement[],
+): string {
+  const ordered = replacements
+    .filter(
+      (replacement) =>
+        replacement.start >= 0 &&
+        replacement.end > replacement.start &&
+        replacement.end <= markdown.length,
+    )
+    .sort((left, right) => left.start - right.start);
+  const output: string[] = [];
+  let sourceStart = 0;
+  for (const replacement of ordered) {
+    // 重なりを許すと sourceStart が後退して本文が出力へ二重に現れる。重なった側は
+    // 変換せず元の文字列を残す。
+    if (replacement.start < sourceStart) continue;
+    output.push(
+      markdown.slice(sourceStart, replacement.start),
+      replacement.value,
+    );
+    sourceStart = replacement.end;
+  }
+  output.push(markdown.slice(sourceStart));
+  return output.join('');
 }
 
-export async function resolveInternalLinks(
+// parse だけを行い stringify はしない。AGENTS.md が禁じる round-trip（複数回の
+// parse→stringify）は Obsidian 独自記法（callout `> [!type]`、ハイライト `==text==`）を
+// エスケープし、`<empty-block/>` の行構造も崩す。位置ベース置換なら、WikiLink へ
+// 置き換えた範囲以外は元の本文をバイト単位で保つ。asset-urls.ts と同じ方針。
+const markdownParser = unified().use(remarkParse).use(remarkGfm);
+
+export function resolveInternalLinks(
   markdown: string,
   idToPath: ReadonlyMap<string, string>,
 ): Promise<string> {
   const paths = normalizedPaths(idToPath);
-  const processor = unified()
-    .use(remarkParse)
-    .use(remarkGfm)
-    .use(internalLinks(paths))
-    .use(remarkStringify, {
-      bullet: '-',
-      fences: true,
-      listItemIndent: 'one',
-      rule: '-',
-    });
-  return String(await processor.process(markdown));
+  if (paths.size === 0) return Promise.resolve(markdown);
+
+  let tree: Nodes;
+  try {
+    tree = markdownParser.parse(markdown);
+  } catch {
+    return Promise.resolve(markdown);
+  }
+
+  const replacements: Replacement[] = [];
+  collectReplacements(tree, markdown, paths, false, replacements);
+  return Promise.resolve(applyReplacements(markdown, replacements));
 }
