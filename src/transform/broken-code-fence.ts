@@ -190,16 +190,16 @@ function isCollapsedFenceTerminator(
   return !hasOwnClosingFenceLine(endNode, sourceText, closeMarker);
 }
 
-// 崩壊した番号付きリスト内コードフェンスの開始ノード（空code+lang付き、
-// かつ閉じフェンスを持たない単独行）を、最後のlistItemの最後の子として
-// 持つ場合のみ返す。CommonMarkの仕様上、インデント不足で崩壊した行は
-// リスト全体を終了させるため、崩壊が起こりうるのは最後のlistItemの
-// 末尾に限られる。
+// 崩壊したリスト内コードフェンスの開始ノード（空code+lang付き、かつ閉じ
+// フェンスを持たない単独行）を、最後のlistItemの最後の子として持つ場合のみ
+// 返す。CommonMarkの仕様上、インデント不足で崩壊した行はリスト全体を終了
+// させるため、崩壊が起こりうるのは最後のlistItemの末尾に限られる。
+// この構造条件はリストの種別に依らないため、番号付き・番号なしを区別しない
+// （findNestedUnclosedCalloutOpenHtmlと同じ判断）。
 function findTrailingBrokenCodeStart(
   list: List,
   sourceText: string,
 ): Code | undefined {
-  if (!list.ordered) return undefined;
   const lastItem = list.children.at(-1);
   const lastChild = lastItem?.children.at(-1);
   if (

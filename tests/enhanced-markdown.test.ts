@@ -1697,6 +1697,18 @@ describe('transformEnhancedMarkdown', () => {
     );
   });
 
+  it('箇条書きリスト内で崩壊したコードフェンスも、番号付きリストと同様に復元される', async () => {
+    // 崩壊が起きる構造条件（インデント不足の行がリストを終了させるため、
+    // 最後のlistItemの末尾でのみ起こる）はリストの種別に依らない。
+    const input =
+      '- Exclude\n\t- 説明\n\t```typescript\ntype A = number\ntype B = string\n\t```\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('type A = number\n  type B = string');
+    expect(output).not.toContain('\\`\\`\\`');
+  });
+
   it('入れ子リスト項目の直後に置かれたcalloutを、間に挟まる本文ごと結合して変換する', async () => {
     // 入れ子リストでは開始タグが内側listの中に閉じ込められ、callout本文が
     // 内側listの次の兄弟として別ノードへ分かれる。開始タグの直後の兄弟だけを
