@@ -60,6 +60,18 @@ describe('Notion page identity', () => {
       'https://notion.so/cccccccc-cccc-cccc-cccc-cccccccccccc',
       'cccccccccccccccccccccccccccccccc',
     ],
+    [
+      'https://app.notion.com/p/dddddddddddddddddddddddddddddddd',
+      'dddddddddddddddddddddddddddddddd',
+    ],
+    [
+      'https://notion.com/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+      'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+    ],
+    [
+      'https://app.notion.com/p/ffffffffffffffffffffffffffffffff#00000000000000000000000000000001',
+      'ffffffffffffffffffffffffffffffff',
+    ],
   ])('Notion URL %s の末尾からIDを抽出する', (url, expected) => {
     expect(extractNotionPageId(url)).toBe(expected);
   });
@@ -67,6 +79,8 @@ describe('Notion page identity', () => {
   it.each([
     'https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     'https://www.notion.so.evil.example/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    'https://app.notion.com.evil.example/p/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    'https://notion.community/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     'ftp://www.notion.so/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     'https://www.notion.so/not-a-page',
     'not a url',
@@ -362,6 +376,79 @@ describe('resolveInternalLinks', () => {
       resolveInternalLinks(
         markdown,
         new Map([['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Target.md']]),
+      ),
+    ).resolves.toBe(markdown);
+  });
+
+  it('本文を持たない自己終了の mention-page を、パス末尾を alias にした WikiLink へ変換する', async () => {
+    const markdown =
+      '前の本文\n<mention-page url="https://app.notion.com/p/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"/>\n後の本文';
+
+    await expect(
+      resolveInternalLinks(
+        markdown,
+        new Map([['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Parent/Target.md']]),
+      ),
+    ).resolves.toBe('前の本文\n[[Parent/Target|Target]]\n後の本文');
+  });
+
+  it('自己終了の page タグも WikiLink へ変換する', async () => {
+    const markdown =
+      '本文 <page url="https://app.notion.com/p/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"/> 続き';
+
+    await expect(
+      resolveInternalLinks(
+        markdown,
+        new Map([['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Database/Row.md']]),
+      ),
+    ).resolves.toBe('本文 [[Database/Row|Row]] 続き');
+  });
+
+  it('テーブルのセル内の自己終了 mention-page は、区切りの | をエスケープする', async () => {
+    const markdown = [
+      '| Name | Related |',
+      '| --- | --- |',
+      '| Alice | <mention-page url="https://app.notion.com/p/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"/> |',
+    ].join('\n');
+
+    const result = await resolveInternalLinks(
+      markdown,
+      new Map([['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Internal.md']]),
+    );
+
+    expect(result).toContain('[[Internal\\|Internal]]');
+    expect(result.split('\n')).toHaveLength(3);
+  });
+
+  it('同期対象に無いページを指す自己終了 mention-page は変換せず、元の文字列を残す', async () => {
+    const markdown =
+      '<mention-page url="https://app.notion.com/p/cccccccccccccccccccccccccccccccc"/>';
+
+    await expect(
+      resolveInternalLinks(
+        markdown,
+        new Map([['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Internal.md']]),
+      ),
+    ).resolves.toBe(markdown);
+  });
+
+  it('1つの html ノードに自己終了タグが複数含まれる場合は変換せず、元の文字列を残す', async () => {
+    // 空行の直後では連続する自己終了タグが1つのHTMLブロックへまとまる。範囲を
+    // ノード全体にすると複数のタグが1つのWikiLinkへ潰れるため、変換しない。
+    const markdown = [
+      '',
+      '<mention-page url="https://app.notion.com/p/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"/>',
+      '<mention-page url="https://app.notion.com/p/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"/>',
+      '',
+    ].join('\n');
+
+    await expect(
+      resolveInternalLinks(
+        markdown,
+        new Map([
+          ['aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'A.md'],
+          ['bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'B.md'],
+        ]),
       ),
     ).resolves.toBe(markdown);
   });

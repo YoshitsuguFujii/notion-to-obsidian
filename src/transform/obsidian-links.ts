@@ -10,6 +10,20 @@ import {
   normalizeNotionId,
 } from '../notion-id.js';
 
+function isDomain(hostname: string, domain: string): boolean {
+  return hostname === domain || hostname.endsWith(`.${domain}`);
+}
+
+// Notion は `notion.so` と `notion.com` の両方を使う。実際のページ mention は
+// `app.notion.com` を出力する。受理範囲はページIDの抽出だけに影響し、抽出したIDは
+// 同期対象のIDとパスの対応表で引くため、対応表に無いIDはリンクにならない。
+function isNotionPageHost(hostname: string): boolean {
+  const normalized = hostname.toLowerCase();
+  return (
+    isDomain(normalized, 'notion.so') || isDomain(normalized, 'notion.com')
+  );
+}
+
 export function extractNotionPageId(value: string): string | undefined {
   let url: URL;
   try {
@@ -18,10 +32,7 @@ export function extractNotionPageId(value: string): string | undefined {
     return undefined;
   }
   if (url.protocol !== 'https:') return undefined;
-  const hostname = url.hostname.toLowerCase();
-  if (hostname !== 'notion.so' && !hostname.endsWith('.notion.so')) {
-    return undefined;
-  }
+  if (!isNotionPageHost(url.hostname)) return undefined;
   const segment = url.pathname.split('/').filter(Boolean).at(-1);
   if (!segment) return undefined;
   let decoded: string;
@@ -188,6 +199,23 @@ function verifiedHtmlSpan(node: Nodes, markdown: string): Span | undefined {
   return markdown.slice(span.start, span.end) === node.value ? span : undefined;
 }
 
+// 本文を持たない自己終了形（`<mention-page url="..."/>`）。Notion が出力する mention は
+// ほとんどがこの形である。ラベルが無いため alias はパス末尾へ委ねる。
+// タグが1つだけのノードに限る: 空行の直後では連続する自己終了タグが1つのHTMLブロックへ
+// まとまり、ノード全体を範囲にすると複数のタグが1つのWikiLinkへ潰れるため。
+function selfClosingPageElement(
+  value: string,
+  paths: ReadonlyMap<string, string>,
+  insideTableCell: boolean,
+): string | undefined {
+  const trimmed = value.trim();
+  if (!pageElementTag(trimmed)) return undefined;
+  if (!trimmed.endsWith('/>')) return undefined;
+  if (trimmed.indexOf('>') !== trimmed.length - 1) return undefined;
+  const path = resolveUrl(attributeValue(trimmed, 'url'), paths);
+  return path ? wikiLink(path, '', insideTableCell) : undefined;
+}
+
 function collectReplacements(
   parent: Parent,
   markdown: string,
@@ -220,6 +248,15 @@ function collectReplacements(
         );
         if (complete !== undefined) {
           replacements.push({ ...span, value: complete });
+          continue;
+        }
+        const selfClosing = selfClosingPageElement(
+          child.value,
+          paths,
+          insideTableCell,
+        );
+        if (selfClosing !== undefined) {
+          replacements.push({ ...span, value: selfClosing });
           continue;
         }
         const tag = pageElementTag(child.value);
