@@ -1709,6 +1709,30 @@ describe('transformEnhancedMarkdown', () => {
     expect(output).not.toContain('\\`\\`\\`');
   });
 
+  it('callout本文のコードフェンスが空行を含む場合も、calloutとコードの両方を復元する', async () => {
+    // HTMLブロックの吸収は空行で終わる。コード本文に空行があると、そこで
+    // calloutのノードが切れ、残りのコードと閉じタグが別ノードへ落ちる。
+    const input =
+      '<callout icon="i">\n\t本文\n\t```ruby\nclass A\n\nend\n\t```\n</callout>\n後続\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).not.toContain('<callout');
+    expect(output).not.toContain('\\`\\`\\`');
+    expect(output).toContain('> [!note]');
+    expect(output).toContain('後続');
+  });
+
+  it('callout本文のコードフェンス内の#で始まる行を、見出しに変えず保持する', async () => {
+    const input =
+      '<callout icon="i">\n\t本文\n\t```ruby\nclass A\n\n# コメント\nend\n\t```\n</callout>\n後続\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).not.toMatch(/^#+ コメント/mu);
+    expect(output).toContain('# コメント');
+  });
+
   it('入れ子リスト項目の直後に置かれたcalloutを、間に挟まる本文ごと結合して変換する', async () => {
     // 入れ子リストでは開始タグが内側listの中に閉じ込められ、callout本文が
     // 内側listの次の兄弟として別ノードへ分かれる。開始タグの直後の兄弟だけを

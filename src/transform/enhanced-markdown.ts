@@ -955,6 +955,69 @@ function tryExtendTrailingAcrossBoundary(
   }
 }
 
+// 既知タグの本文にあるコードフェンスが空行を含むと、HTMLブロックの吸収がそこで
+// 終わり、閉じフェンスも閉じタグも後続の兄弟ノードへ落ちる。閉じタグに到達できない
+// ためタグの展開が成立せず、コード本文が地の文として出力される（`#`で始まる行が
+// 見出しへ化ける等の情報破壊を伴う）。
+//
+// 元文書から要素全体（開始タグから閉じタグまで）を切り出して展開する。再parseでは
+// 同じ位置で吸収が切れるため構造は変わらない。切り出す根拠は、pre-scanが確定した
+// `extended`保護範囲が開始タグと閉じタグの間を覆っていること。この範囲は
+// 「ここは崩壊したコードフェンスの本文である」という確認済みの証拠であり、
+// 間に見出しや段落として現れているノードを本文として取り込んでよいことを保証する。
+// 証拠が無ければ何もしない。
+function unclosedKnownTagElementSource(
+  child: RootContent,
+  siblings: readonly RootContent[],
+  childIndex: number,
+  sourceText: string,
+  protectedRanges: readonly ProtectedRange[],
+): { value: string; consumedEnd: number } | undefined {
+  if (child.type !== 'html') return undefined;
+  const start = child.position?.start.offset;
+  const end = child.position?.end.offset;
+  if (start === undefined || end === undefined) return undefined;
+  const trimmed = child.value.trimStart();
+  const lowered = child.value.toLowerCase();
+  // 吸収は多段に起こるため、1つのhtmlノードが複数の既知タグを含むことがある。
+  // 「閉じタグを1つも含まない」ではなく開始と閉じの数の不均衡で判定する。
+  // 実データでは10個の開始に対し閉じが9個で、最後の1つだけが未閉じだった。
+  const tagName = inlineKnownTagNames.find((name) => {
+    if (!startsWithTagBoundary(trimmed, 0, name)) return false;
+    const opens = lowered.split(`<${name}`).length - 1;
+    const closes = lowered.split(`</${name}>`).length - 1;
+    return opens > closes;
+  });
+  if (tagName === undefined) return undefined;
+
+  const closeTag = `</${tagName}>`;
+  const closeStart = sourceText.toLowerCase().indexOf(closeTag, end);
+  if (closeStart === -1) return undefined;
+  const closeEnd = closeStart + closeTag.length;
+
+  // ノード終端から閉じタグ直前までが、確認済みの崩壊コード範囲に収まること。
+  const evidenced = protectedRanges.some(
+    (range) =>
+      range.origin === 'extended' &&
+      range.start >= start &&
+      range.start < end &&
+      range.end >= closeStart - 1,
+  );
+  if (!evidenced) return undefined;
+
+  // 閉じタグ行は後続本文を巻き込んだ兄弟ノードの途中を指す。呼び出し元は兄弟単位で
+  // しか読み飛ばせないため、消費終端を兄弟の境界まで丸める。丸めた範囲は要素の
+  // 値として再度展開されるので、巻き込まれていた後続本文はtrailingとして残る。
+  const consumedEnd = alignConsumedSiblings(
+    siblings,
+    childIndex + 1,
+    closeEnd,
+  )?.alignedEnd;
+  if (consumedEnd === undefined || consumedEnd < closeEnd) return undefined;
+
+  return { value: sourceText.slice(start, consumedEnd), consumedEnd };
+}
+
 function expandTrailingHtmlFragment(
   trailing: string,
   extension?: TrailingExtensionContext,
@@ -1917,8 +1980,16 @@ function transformParent(
         continue;
       }
       const childStart = child.position?.start.offset;
+      const reunited = unclosedKnownTagElementSource(
+        child,
+        siblings,
+        childIndex,
+        sourceText,
+        protectedRanges,
+      );
+      const expansionValue = reunited?.value ?? child.value;
       const calloutExpansion = knownTagExpansion(
-        child.value,
+        expansionValue,
         'callout',
         childStart,
       );
@@ -1951,7 +2022,10 @@ function transformParent(
         nextChildIndex = nextIndexAfterConsumed(
           siblings,
           fromIndex,
-          expansion.consumedEnd,
+          // 要素を元文書から切り出し直した場合、trailingの拡張が兄弟を消費しなくても
+          // 切り出しの時点で既に後続の兄弟を取り込んでいる。大きい方を採る。
+          Math.max(expansion.consumedEnd ?? 0, reunited?.consumedEnd ?? 0) ||
+            undefined,
         );
         childIndex = nextChildIndex;
         continue;

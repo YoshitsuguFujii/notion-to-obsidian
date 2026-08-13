@@ -901,6 +901,25 @@ export function collectCollapsedCodeRanges(
             ),
           );
         }
+      } else if (tagName !== undefined) {
+        // 閉じタグがこのノードの中に無い場合。既知タグの本文にあるコードフェンスが
+        // 空行を含むと、HTMLブロックの吸収がそこで終わり、閉じフェンスも閉じタグも
+        // 後続の兄弟ノードへ落ちる。ノード自身の範囲を対象に未終端フェンスを探し、
+        // 対応する閉じフェンスまでを保護範囲として確定する。これが無いと修復側の
+        // ゲート（protectedRangesとの一致確認）が通らず、コード本文が地の文として
+        // 出力される（`#`で始まる行が見出しへ化ける等の情報破壊を伴う）。
+        const start = offsetOf(node, 'start');
+        const end = offsetOf(node, 'end');
+        if (start !== undefined && end !== undefined) {
+          ranges.push(
+            ...collectExtendedRangeForUnterminatedTrailing(
+              sourceText.slice(start, end),
+              start,
+              end,
+              sourceText,
+            ),
+          );
+        }
       }
       index += 1;
       continue;
