@@ -14,7 +14,7 @@ import {
   collectCollapsedCodeRangesDeep,
   findCalloutCloseTrailingRange,
   findExtendedClosingFenceEnd,
-  findNestedUnclosedCalloutOpenHtml,
+  findSplitKnownBlockAfterList,
   findUnterminatedFenceStart,
   mergeProbeProtectedRanges,
   overlapsPartially,
@@ -1590,30 +1590,33 @@ function joinSplitCallouts(
     // 順に試し、最初に一致したものを採用する（同一listItem内で複数の
     // 既知タグが未閉じになることは想定しない）。
     if (node.type === 'list') {
-      const nextSibling = children[index + 1];
-      let nestedOpen: RootContent | undefined;
+      let splitMatch: ReturnType<typeof findSplitKnownBlockAfterList>;
       let closeRange: ReturnType<typeof findCalloutCloseTrailingRange>;
       for (const tagName of inlineKnownTagNames) {
-        const candidateOpen = findNestedUnclosedCalloutOpenHtml(node, tagName);
-        if (candidateOpen === undefined) continue;
-        const candidateCloseRange =
-          nextSibling?.type === 'html'
-            ? findCalloutCloseTrailingRange(sourceText, nextSibling, tagName)
-            : undefined;
+        const candidate = findSplitKnownBlockAfterList(
+          children,
+          index,
+          tagName,
+        );
+        if (candidate === undefined) continue;
+        const candidateCloseRange = findCalloutCloseTrailingRange(
+          sourceText,
+          candidate.closeNode,
+          tagName,
+        );
         if (candidateCloseRange === undefined) continue;
-        nestedOpen = candidateOpen;
+        splitMatch = candidate;
         closeRange = candidateCloseRange;
         break;
       }
-      const openStart = nestedOpen?.position?.start.offset;
-      const openEnd = nestedOpen?.position?.end.offset;
-      const closeStart = nextSibling?.position?.start.offset;
+      const openStart = splitMatch?.openNode.position?.start.offset;
+      const bodyEnd = splitMatch?.bodyEnd;
+      const closeStart = splitMatch?.closeNode.position?.start.offset;
       if (
-        nestedOpen !== undefined &&
-        nextSibling !== undefined &&
+        splitMatch !== undefined &&
         closeRange !== undefined &&
         openStart !== undefined &&
-        openEnd !== undefined &&
+        bodyEnd !== undefined &&
         closeStart !== undefined
       ) {
         const lastItem = node.children.at(-1)!;
@@ -1627,8 +1630,13 @@ function joinSplitCallouts(
             : node.children.slice(0, -1);
         if (remainingItems.length > 0)
           result.push({ ...node, children: remainingItems });
+        // 開始タグから本文の終端までを一続きに切り出し、閉じタグは改行1つで繋ぐ。
+        // 本文が複数ノードへ分かれていても、兄弟は元文書上で連続しているため
+        // この範囲に収まる。閉じタグ直前の隙間（空行を含みうる）は改行1つへ
+        // 正規化する。隣接形ではbodyEndが開始htmlノードの終端と一致するため、
+        // 従来の連結と同じ文字列になる。
         const combined =
-          sourceText.slice(openStart, openEnd) +
+          sourceText.slice(openStart, bodyEnd) +
           '\n' +
           sourceText.slice(closeStart, closeRange.closeTagEnd);
         result.push({ type: 'html', value: combined });
@@ -1644,7 +1652,7 @@ function joinSplitCallouts(
         // 場合（callout吸収の影響で元のpre-scanが正しく走らなかった等）
         // に保護範囲が空になり、trailing内の崩壊コードフェンスが
         // 未検出のまま残る欠陥が実データで確認された。
-        let nextIndex = index + 2;
+        let nextIndex = splitMatch.closeIndex + 1;
         if (trailing.length > 0) {
           const fromIndex = nextIndex;
           const expansion = expandTrailingHtmlFragment(trailing, {

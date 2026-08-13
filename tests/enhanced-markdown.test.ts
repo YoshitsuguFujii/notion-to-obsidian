@@ -1697,6 +1697,33 @@ describe('transformEnhancedMarkdown', () => {
     );
   });
 
+  it('入れ子リスト項目の直後に置かれたcalloutを、間に挟まる本文ごと結合して変換する', async () => {
+    // 入れ子リストでは開始タグが内側listの中に閉じ込められ、callout本文が
+    // 内側listの次の兄弟として別ノードへ分かれる。開始タグの直後の兄弟だけを
+    // 見ると閉じタグに届かない。
+    const input =
+      '- 親\n\t- 子\n<callout icon="\u{1F4A1}">\n\t中身\n</callout>\n後続\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).not.toContain('<callout');
+    expect(output).toContain('> [!note]');
+    expect(output).toContain('中身');
+    expect(output).toContain('後続');
+  });
+
+  it('入れ子リストの遅延継続行の直後に置かれたcalloutを変換する', async () => {
+    const input =
+      '- 親\n\t- 子\n地の文\n<callout icon="\u{1F4A1}">\n\t中身\n</callout>\n後続\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).not.toContain('<callout');
+    expect(output).toContain('> [!note]');
+    expect(output).toContain('中身');
+    expect(output).toContain('後続');
+  });
+
   it('リスト境界をまたぐcallout分裂が巻き込んだ後続本文内の崩壊コードフェンスが正しく修復される', async () => {
     const input =
       '- item one\n  <callout icon="💡">\n  本文\n</callout>\n1. text\n   ```javascript\nconsole.log(1);\nconsole.log(2);\n   ```\n';

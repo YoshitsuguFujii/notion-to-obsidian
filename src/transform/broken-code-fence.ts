@@ -745,6 +745,65 @@ export function findCalloutCloseTrailingRange(
 // 位置は、リスト全体の最後のlistItemの末尾に限られるため）。番号付き・
 // 番号なしどちらのリストにも起こりうるため、orderedの制限は設けない
 // （Phase 5の崩壊コードフェンス検出とは異なる制約）。
+export interface SplitKnownBlockMatch {
+  openNode: RootContent;
+  // 閉じタグノードの直前の兄弟の終端。開始タグを含むlistの直後に閉じタグが来る
+  // 隣接形では、listの終端（＝開始htmlノードの終端）と一致する。
+  bodyEnd: number;
+  closeNode: RootContent;
+  closeIndex: number;
+}
+
+// 閉じタグのhtmlノードとして受理できるのは、先頭の空白を除いた直後が対象タグの
+// 閉じタグそのものである場合に限る。ノード内のどこかに`</tag>`という文字列が
+// あるだけでは、コメント・CDATA・属性値・コード風の内容を閉じタグと取り違える。
+function startsWithClosingTag(
+  node: RootContent,
+  tagName: KnownBlockTagName,
+): boolean {
+  if (node.type !== 'html') return false;
+  return node.value.trimStart().toLowerCase().startsWith(`</${tagName}>`);
+}
+
+// リスト境界をまたぐ既知タグの分裂を、同一children配列の前方走査で対応付ける。
+// 開始タグがlistの中に閉じ込められ、本文が別のノードとしてlistと閉じタグの間へ
+// 分かれる形（入れ子リストの直後にタグを置いた場合に生じる）を扱う。
+//
+// 間に許すのはparagraphだけにする。list・blockquote・code・html・table等が
+// 挟まる場合、それが開始タグの本文なのか独立した兄弟なのかをASTからは
+// 証明できないため、結合せず元のHTMLを保持する。
+export function findSplitKnownBlockAfterList(
+  children: readonly RootContent[],
+  listIndex: number,
+  tagName: KnownBlockTagName,
+): SplitKnownBlockMatch | undefined {
+  const list = children[listIndex];
+  if (list === undefined || list.type !== 'list') return undefined;
+  const openNode = findNestedUnclosedCalloutOpenHtml(list, tagName);
+  if (openNode === undefined) return undefined;
+
+  let closeIndex = listIndex + 1;
+  while (children[closeIndex]?.type === 'paragraph') closeIndex += 1;
+  const closeNode = children[closeIndex];
+  if (closeNode === undefined || !startsWithClosingTag(closeNode, tagName))
+    return undefined;
+
+  const previous = children[closeIndex - 1];
+  const openStart = offsetOf(openNode, 'start');
+  const bodyEnd =
+    previous === undefined ? undefined : offsetOf(previous, 'end');
+  const closeStart = offsetOf(closeNode, 'start');
+  if (
+    openStart === undefined ||
+    bodyEnd === undefined ||
+    closeStart === undefined
+  )
+    return undefined;
+  if (!(openStart < bodyEnd && bodyEnd <= closeStart)) return undefined;
+
+  return { openNode, bodyEnd, closeNode, closeIndex };
+}
+
 export function findNestedUnclosedCalloutOpenHtml(
   list: List,
   tagName: KnownBlockTagName = 'callout',
@@ -850,13 +909,12 @@ export function collectCollapsedCodeRanges(
       index += 1;
       continue;
     }
-    const nestedCalloutOpen = findNestedUnclosedCalloutOpenHtml(node);
-    if (nestedCalloutOpen !== undefined) {
-      const nextSibling = children[index + 1];
-      const trailingRange =
-        nextSibling === undefined
-          ? undefined
-          : findCalloutCloseTrailingRange(sourceText, nextSibling);
+    const splitMatch = findSplitKnownBlockAfterList(children, index, 'callout');
+    if (splitMatch !== undefined) {
+      const trailingRange = findCalloutCloseTrailingRange(
+        sourceText,
+        splitMatch.closeNode,
+      );
       if (trailingRange !== undefined) {
         const { trailingStart, trailingEnd } = trailingRange;
         if (trailingEnd > trailingStart) {
@@ -870,7 +928,7 @@ export function collectCollapsedCodeRanges(
             ),
           );
         }
-        index += 2;
+        index = splitMatch.closeIndex + 1;
         continue;
       }
     }
