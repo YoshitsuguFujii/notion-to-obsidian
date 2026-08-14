@@ -1827,9 +1827,15 @@ describe('transformEnhancedMarkdown', () => {
     const input =
       '<table>\n<tr>\n<td>A</td>\n</tr>\n</table>\n- 項目\n\t- 子\n\t```sql\nselect 1;\n\nselect 2;\n- 次の項目\n';
 
-    await expect(transformEnhancedMarkdown(input)).resolves.toBe(
-      '|   |\n| - |\n| A |\n\n- 項目\n  - 子\n  ```sql\n  ```\n\nselect 1;\n\nselect 2;\n\n- 次の項目\n',
-    );
+    const output = await transformEnhancedMarkdown(input);
+
+    // 修復された場合は開始フェンスの直後に本文が続く。その形になっていないことを
+    // 見る（出力全体を固定するとremarkのstringify仕様に依存し、依存更新で
+    // 仕様と無関係に落ちる）。
+    expect(output).not.toMatch(/```sql\n\s*select 1;/u);
+    expect(output).toContain('select 1;');
+    expect(output).toContain('select 2;');
+    expect(output).toContain('次の項目');
   });
 
   it('段落へ吸収されたcolumnsの後続に落ちたコードフェンスが空行で切れてもコードブロックとして修復される', async () => {
