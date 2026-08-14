@@ -84,6 +84,10 @@ function indentWidth(indent: string): number {
 // indentation判定は、raw文字列の完全一致ではなく`indentWidth`による
 // 実効幅の一致で行う（Phase 9。Notion実データで開始・終了フェンス行の
 // タブ・スペース構成が異なるが実効幅は一致するケースが確認されたため）。
+function lineStartOf(sourceText: string, offset: number): number {
+  return sourceText.lastIndexOf('\n', offset - 1) + 1;
+}
+
 function fenceMarkerAtLineOf(
   sourceText: string,
   offset: number,
@@ -92,7 +96,7 @@ function fenceMarkerAtLineOf(
     maxIndent,
   }: { requireNoInfoString: boolean; maxIndent?: number },
 ): FenceMarker | undefined {
-  const lineStart = sourceText.lastIndexOf('\n', offset - 1) + 1;
+  const lineStart = lineStartOf(sourceText, offset);
   const lineEndIndex = sourceText.indexOf('\n', offset);
   const lineEnd = lineEndIndex === -1 ? sourceText.length : lineEndIndex;
   const line = sourceText.slice(lineStart, lineEnd);
@@ -931,13 +935,19 @@ export function collectCollapsedCodeRanges(
             ),
           );
         }
-      } else if (tagName !== undefined) {
-        // 閉じタグがこのノードの中に無い場合。既知タグの本文にあるコードフェンスが
-        // 空行を含むと、HTMLブロックの吸収がそこで終わり、閉じフェンスも閉じタグも
-        // 後続の兄弟ノードへ落ちる。ノード自身の範囲を対象に未終端フェンスを探し、
-        // 対応する閉じフェンスまでを保護範囲として確定する。これが無いと修復側の
-        // ゲート（protectedRangesとの一致確認）が通らず、コード本文が地の文として
-        // 出力される（`#`で始まる行が見出しへ化ける等の情報破壊を伴う）。
+      } else {
+        // 閉じタグがこのノードの中に無い場合。HTMLブロックの吸収が本文の空行で
+        // 終わると、閉じフェンスも閉じタグも後続の兄弟ノードへ落ちる。ノード自身の
+        // 範囲を対象に未終端フェンスを探し、対応する閉じフェンスまでを保護範囲として
+        // 確定する。これが無いと修復側のゲート（protectedRangesとの一致確認）が
+        // 通らず、コード本文が地の文として出力される（`#`で始まる行が見出しへ
+        // 化ける等の情報破壊を伴う）。
+        //
+        // 対象をノード先頭のタグ名で絞らない。保護範囲の確定が要求する証拠は
+        // 「単体parseした末尾が未終端フェンスであること」と「元文書側に対応する
+        // 閉じフェンスが見つかること」の2つで、どちらもタグ名に依らない。実データでは
+        // type 6の`<tr>`が段落を中断して始まるノードと、`<table>`起点のノードの
+        // 両方でフェンスが吸収されており、タグ名で絞ると到達できなかった。
         const start = offsetOf(node, 'start');
         const end = offsetOf(node, 'end');
         if (start !== undefined && end !== undefined) {
@@ -1592,9 +1602,18 @@ export function findExtendedClosingFenceEnd(
   boundaryEnd: number,
   protectedRanges: readonly ProtectedRange[],
 ): number | undefined {
+  // 一致の判定は行単位で行う。pre-scanと修復側は同じ元文書に対して同じ判定
+  // ロジックで到達するが、開始offsetが指す位置は経路によって「フェンス行の
+  // 行頭」と「マーカーの先頭」に分かれる（字下げされたフェンスでは両者が
+  // ずれる）。byte一致を要求すると、同じフェンスへ到達しているのに照合が
+  // 外れて黙ってfail-closedになる。この関数が扱う単位はフェンス「行」で、
+  // 開始offsetもfenceMarkerAtLineOfで行へ解決してから使うため、照合も
+  // 同じ粒度に揃える。
+  const openLineStart = lineStartOf(fullSourceText, openFenceLineAbsoluteStart);
   const confirmedRange = protectedRanges.find(
     (range) =>
-      range.start === openFenceLineAbsoluteStart && range.end > boundaryEnd,
+      lineStartOf(fullSourceText, range.start) === openLineStart &&
+      range.end > boundaryEnd,
   );
   if (confirmedRange === undefined) return undefined;
   return findFenceExtensionEnd(

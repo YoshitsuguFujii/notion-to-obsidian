@@ -1805,6 +1805,34 @@ describe('transformEnhancedMarkdown', () => {
     expect(output).toContain('後続');
   });
 
+  it('tableの閉じタグ直後に吸収されたコードフェンスが空行で切れてもコードブロックとして修復される', async () => {
+    // HTMLブロックtype 6は空行まで後続行を吸収する。tableの閉じタグ直後に置かれた
+    // コードフェンスは本文の空行でノードが切れ、閉じフェンスが後続の兄弟へ落ちる。
+    const input =
+      '<table>\n<tr>\n<td>A</td>\n</tr>\n</table>\n- 項目\n\t- 子\n\t```sql\nselect 1;\n\nselect 2;\n\t```\n- 次の項目\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).not.toContain('\\`\\`\\`');
+    expect(output).toContain('```sql');
+    expect(output).toContain('select 1;');
+    expect(output).toContain('select 2;');
+    expect(output).toContain('次の項目');
+  });
+
+  it('対応する閉じフェンスが元文書に無い場合は保護範囲を作らず出力を変えない', async () => {
+    // 保護範囲は「未終端の開始フェンス」と「元文書側の対応する閉じフェンス」の
+    // 両方が揃って初めて確定する。片方だけでは修復しない。
+    const input =
+      '<table>\n<tr>\n<td>A</td>\n</tr>\n</table>\n- 項目\n\t- 子\n\t```sql\nselect 1;\n\nselect 2;\n- 次の項目\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('select 1;');
+    expect(output).toContain('select 2;');
+    expect(output).toContain('次の項目');
+  });
+
   it('閉じタグと同じ行に本文が続く分裂tableは繋ぎ直さずHTMLのまま保持する', async () => {
     // 閉じタグの後ろが改行でない場合、どこまでが表でどこからが地の文かを
     // 元文書から証明できない。既存のtable変換と同じく変換しない。
