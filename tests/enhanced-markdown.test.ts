@@ -1820,17 +1820,16 @@ describe('transformEnhancedMarkdown', () => {
     expect(output).toContain('次の項目');
   });
 
-  it('対応する閉じフェンスが元文書に無い場合は保護範囲を作らず出力を変えない', async () => {
+  it('対応する閉じフェンスが元文書に無い場合は修復せず、崩壊したままの出力を保つ', async () => {
     // 保護範囲は「未終端の開始フェンス」と「元文書側の対応する閉じフェンス」の
-    // 両方が揃って初めて確定する。片方だけでは修復しない。
+    // 両方が揃って初めて確定する。閉じフェンスが無ければ修復しない（誤修復は
+    // fail-closedより悪い）。本文は地の文として残るので失われない。
     const input =
       '<table>\n<tr>\n<td>A</td>\n</tr>\n</table>\n- 項目\n\t- 子\n\t```sql\nselect 1;\n\nselect 2;\n- 次の項目\n';
 
-    const output = await transformEnhancedMarkdown(input);
-
-    expect(output).toContain('select 1;');
-    expect(output).toContain('select 2;');
-    expect(output).toContain('次の項目');
+    await expect(transformEnhancedMarkdown(input)).resolves.toBe(
+      '|   |\n| - |\n| A |\n\n- 項目\n  - 子\n  ```sql\n  ```\n\nselect 1;\n\nselect 2;\n\n- 次の項目\n',
+    );
   });
 
   it('段落へ吸収されたcolumnsの後続に落ちたコードフェンスが空行で切れてもコードブロックとして修復される', async () => {
