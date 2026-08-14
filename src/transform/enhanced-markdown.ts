@@ -2084,7 +2084,7 @@ function transformParent(
         if (absorbed.before.trim() !== '')
           transformed.push(...transformedFragmentNodes(absorbed.before));
         transformed.push(...transformedFragmentNodes(absorbedColumnsText));
-        let nextIndex = consumed.nextIndex;
+        nextChildIndex = consumed.nextIndex;
         if (trailing.trim() !== '') {
           // trailingは元文書の連続したスライスなので、他の既知タグ分岐と同じく
           // 絶対offsetを渡せる。transformedFragmentNodesは座標系を持たず
@@ -2105,13 +2105,13 @@ function transformParent(
           // 既にtrailingへ含めた兄弟（consumed）と、拡張が追加で消費した兄弟の
           // 大きい方まで読み飛ばす。片方だけを見ると、もう片方に含まれる兄弟を
           // 次のループで再び出力してしまう。
-          nextIndex = nextIndexAfterConsumed(
+          nextChildIndex = nextIndexAfterConsumed(
             siblings,
             fromIndex,
             Math.max(consumed.alignedEnd, expansion.consumedEnd ?? 0),
           );
         }
-        childIndex = nextIndex;
+        childIndex = nextChildIndex;
         continue;
       }
       transformed.push(

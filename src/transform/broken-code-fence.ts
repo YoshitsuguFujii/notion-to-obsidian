@@ -607,8 +607,10 @@ function collectNestedRangesFromTrailing(
   }
 }
 
-// トップレベルで開始・閉じタグの両方を自身の中に持つ既知タグhtmlノード
-// （callout/synced-block/synced-block-reference）の後続本文（trailing）を
+// 呼び出し元は2種類ある。(1) 開始・閉じタグの両方を自身の中に持つ既知タグhtmlノードの
+// 後続本文（trailing）を渡す経路。(2) 閉じタグを自身の中に持たないhtmlノードが、
+// ノード自身の範囲を渡す経路（タグ名は問わない。HTMLブロックの吸収が本文の空行で
+// 終わると、閉じフェンスが後続の兄弟へ落ちるため）。どちらも渡された範囲を
 // 独立にparseした結果が、崩壊フェンス開始シグネチャ（findUnterminatedFenceStart）
 // で終わっている場合、本来の閉じフェンスはtrailingの境界より後の元文書側に
 // 存在する（階層B、Phase 16の仕組みと同型だが、trailing側の開始・終了が
