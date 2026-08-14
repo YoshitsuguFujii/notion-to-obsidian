@@ -784,11 +784,16 @@ export function findSplitKnownBlockAfterList(
 
   let closeIndex = listIndex + 1;
   while (children[closeIndex]?.type === 'paragraph') closeIndex += 1;
-  const closeNode = children[closeIndex];
-  if (closeNode === undefined || !startsWithClosingTag(closeNode, tagName))
-    return undefined;
+  const candidate = children[closeIndex];
+  if (candidate === undefined) return undefined;
+  const nested =
+    candidate.type === 'list'
+      ? findNestedClosingTagHtml(candidate, tagName)
+      : undefined;
+  const closeNode = nested?.closeNode ?? candidate;
+  if (!startsWithClosingTag(closeNode, tagName)) return undefined;
 
-  const previous = children[closeIndex - 1];
+  const previous = nested?.previous ?? children[closeIndex - 1];
   const openStart = offsetOf(openNode, 'start');
   const bodyEnd =
     previous === undefined ? undefined : offsetOf(previous, 'end');
@@ -802,6 +807,24 @@ export function findSplitKnownBlockAfterList(
   if (!(openStart < bodyEnd && bodyEnd <= closeStart)) return undefined;
 
   return { openNode, bodyEnd, closeNode, closeIndex };
+}
+
+// 閉じタグが後続listの末尾へ吸収された形を検出する。開始側が「最後のlistItemの
+// 最後の子」を探すのと対称に、閉じ側も同じ深さまで降りる。本文の末尾が箇条書きだと、
+// 閉じタグはその最後の項目へ吸収され、開始タグのあるlistとは別のサブツリーに落ちる。
+// 探索の深さを開始側と閉じ側で揃えないと、片側だけが到達できず黙ってfail-closedになる。
+function findNestedClosingTagHtml(
+  list: List,
+  tagName: KnownBlockTagName,
+): { closeNode: RootContent; previous: RootContent | undefined } | undefined {
+  const lastItem = list.children.at(-1);
+  const lastChild = lastItem?.children.at(-1);
+  if (lastChild === undefined || !startsWithClosingTag(lastChild, tagName))
+    return undefined;
+  // 本文の終端は閉じタグ直前のノード。閉じタグが項目の唯一の子である場合は、
+  // 1つ前のlistItem自身が直前のノードになる。
+  const previous = lastItem?.children.at(-2) ?? list.children.at(-2);
+  return { closeNode: lastChild, previous };
 }
 
 export function findNestedUnclosedCalloutOpenHtml(

@@ -1760,6 +1760,23 @@ describe('transformEnhancedMarkdown', () => {
     expect(output).toContain('後続');
   });
 
+  it('閉じタグが後続リストの末尾項目に吸収されたcalloutを、間に挟まる本文ごと結合して変換する', async () => {
+    // 本文の末尾が番号付きリストだと、閉じタグはそのリストの最後の項目へ
+    // 吸収され、開始タグのある内側listとは別のサブツリーに落ちる。開始側と
+    // 同じ深さの探索を閉じ側にも行わないと閉じタグへ到達できない。
+    const input =
+      '- 親\n\t- 子\n<callout icon="\u{1F4A1}">\n\t本文\n\t1. 一\n\t2. 二\n</callout>\n後続\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).not.toContain('<callout');
+    expect(output).toContain('> [!note]');
+    expect(output).toContain('> 本文');
+    expect(output).toContain('一');
+    expect(output).toContain('二');
+    expect(output).toContain('後続');
+  });
+
   it('リスト境界をまたぐcallout分裂が巻き込んだ後続本文内の崩壊コードフェンスが正しく修復される', async () => {
     const input =
       '- item one\n  <callout icon="💡">\n  本文\n</callout>\n1. text\n   ```javascript\nconsole.log(1);\nconsole.log(2);\n   ```\n';
