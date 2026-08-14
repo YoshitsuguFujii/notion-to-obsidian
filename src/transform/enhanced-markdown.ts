@@ -14,6 +14,7 @@ import {
   collectCollapsedCodeRangesDeep,
   findCalloutCloseTrailingRange,
   findExtendedClosingFenceEnd,
+  findNestedUnclosedCalloutOpenHtml,
   findSplitKnownBlockAfterList,
   findUnterminatedFenceStart,
   mergeProbeProtectedRanges,
@@ -1803,6 +1804,116 @@ function joinSplitCallouts(
   return result;
 }
 
+interface SplitTableMatch {
+  // 元文書から切り出した`<table>`要素全体。
+  element: string;
+  closeIndex: number;
+  trailingStart: number;
+  trailingEnd: number;
+}
+
+// リスト項目の中で開いた`<table>`は、字下げされた開始タグと`<colgroup>`だけが
+// listItemに残り、字下げのない`<tr>`以降がlistの外の兄弟ノードへ分かれる。開始タグと
+// 閉じタグが別の親に落ちるため、どちら側から見ても要素として完成せず生のHTMLが残る。
+//
+// 両者は元文書の上では連続しているので、開始タグの位置から閉じタグまでを切り出せば
+// 元の要素に戻せる。切り戻してよい証拠には、復元した本文をstrict table parserが
+// 受理することを使う。受理されなければ何もしない（誤って繋いだ範囲は表として
+// 成立しないため、受理はそのまま「繋ぎ方が正しい」ことの証明になる）。
+function findSplitTable(
+  children: readonly RootContent[],
+  listIndex: number,
+  sourceText: string,
+): SplitTableMatch | undefined {
+  const list = children[listIndex];
+  if (list === undefined || list.type !== 'list') return undefined;
+  const openNode = findNestedUnclosedCalloutOpenHtml(list, 'table');
+  const openStart = openNode?.position?.start.offset;
+  if (openStart === undefined) return undefined;
+  // listItem内のhtmlノードはvalueから字下げが除かれるため、valueと元文書の
+  // 同じ位置の文字列は一致しない。切り出しは元文書に対して行うので、開始位置が
+  // 本当に開始タグを指していることを元文書側で確かめる（ずれたまま切り出すと
+  // 別の範囲を拾う）。
+  if (!startsWithTagBoundary(sourceText, openStart, 'table')) return undefined;
+  const closeIndex = listIndex + 1;
+  const closeNode = children[closeIndex];
+  if (closeNode === undefined) return undefined;
+  const closeRange = findCalloutCloseTrailingRange(
+    sourceText,
+    closeNode,
+    'table',
+  );
+  if (closeRange === undefined || closeRange.closeTagEnd <= openStart)
+    return undefined;
+  const element = sourceText.slice(openStart, closeRange.closeTagEnd);
+  const split = splitKnownBlockWithTags(element, 'table');
+  if (split === undefined || tableMarkdown(split.body) === undefined)
+    return undefined;
+  return {
+    element,
+    closeIndex,
+    trailingStart: closeRange.trailingStart,
+    trailingEnd: closeRange.trailingEnd,
+  };
+}
+
+// 分裂したtableを元文書から繋ぎ直し、1つのhtmlノードへ戻す。表への変換自体は
+// 後続のhtml分岐に任せ、ここでは要素の形を復元することだけを行う。
+function joinSplitTables(
+  children: RootContent[],
+  sourceText: string,
+  protectedRanges: readonly ProtectedRange[],
+): RootContent[] {
+  const result: RootContent[] = [];
+  let index = 0;
+  while (index < children.length) {
+    const node = children[index]!;
+    const match =
+      node.type === 'list'
+        ? findSplitTable(children, index, sourceText)
+        : undefined;
+    if (node.type !== 'list' || match === undefined) {
+      result.push(node);
+      index += 1;
+      continue;
+    }
+    // 開始タグのhtmlノードだけをlistから取り除く。listItemが空になる場合は
+    // そのlistItemごと落とす（joinSplitCalloutsのlist分岐と同じ扱い）。
+    const lastItem = node.children.at(-1)!;
+    const remainingChildren = lastItem.children.slice(0, -1);
+    const remainingItems =
+      remainingChildren.length > 0
+        ? [
+            ...node.children.slice(0, -1),
+            { ...lastItem, children: remainingChildren },
+          ]
+        : node.children.slice(0, -1);
+    if (remainingItems.length > 0)
+      result.push({ ...node, children: remainingItems });
+    result.push({ type: 'html', value: match.element });
+    let nextIndex = match.closeIndex + 1;
+    const trailing = sourceText.slice(match.trailingStart, match.trailingEnd);
+    if (trailing.length > 0) {
+      const fromIndex = nextIndex;
+      const expansion = expandTrailingHtmlFragment(trailing, {
+        trailingStart: match.trailingStart,
+        fullSourceText: sourceText,
+        protectedRanges,
+        alignConsumedEnd: (consumedEnd) =>
+          alignConsumedSiblings(children, fromIndex, consumedEnd)?.alignedEnd,
+      });
+      result.push(...expansion.nodes);
+      nextIndex = nextIndexAfterConsumed(
+        children,
+        fromIndex,
+        expansion.consumedEnd,
+      );
+    }
+    index = nextIndex;
+  }
+  return result;
+}
+
 // CommonMarkのHTMLブロックtype 7である`columns`は段落を中断できない。直前行が
 // 非空だと段落へ吸収され、inlineノードへ分解されて`columnsMarkdown`が必要とする
 // 行構造が失われる。段落のinline htmlノードを開始位置の候補として使い、その
@@ -1918,6 +2029,11 @@ function transformParent(
     protectedRanges,
   );
   parent.children = joinSplitCallouts(
+    parent.children as RootContent[],
+    sourceText,
+    protectedRanges,
+  );
+  parent.children = joinSplitTables(
     parent.children as RootContent[],
     sourceText,
     protectedRanges,

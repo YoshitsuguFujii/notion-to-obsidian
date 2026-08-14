@@ -203,7 +203,12 @@ const TOOL_VERSION = '0.1.0';
 // 最後の子として探していたが、閉じタグは同じ配列の直接の兄弟しか見ておらず、
 // 本文の末尾が箇条書きの場合に到達できなかった。閉じ側の探索を開始側と同じ深さに
 // 揃える。本文が箇条書きで終わるcalloutを含むページの生成物が変わる。
-const TRANSFORM_VERSION = '36';
+// v37: リスト項目の中で開いたtableが表へ変換されず、生のHTMLが残る欠陥を直した。
+// 字下げされた開始タグと`<colgroup>`だけがlistItemに残り、字下げのない`<tr>`以降が
+// listの外の兄弟へ分かれるため、どちら側から見ても要素として完成していなかった。
+// 元文書から要素全体を切り出して繋ぎ直し、strict table parserの受理を証拠とする。
+// リスト項目内に表を置いたページの生成物が変わる。
+const TRANSFORM_VERSION = '37';
 function signedUrlSafetyMessage(notionIds: ReadonlySet<string>): string {
   return `Cannot safely process retained Notion signed asset URLs on page ID(s): ${[...notionIds].sort().join(', ')}. One or more URLs could not be parsed, or their extent could not be determined from the surrounding syntax. A URL is only safe to process inside a Markdown link or image destination, an autolink such as <URL>, or a quoted HTML attribute; a bare URL is not, even when it is the whole value. In Notion, put the URL into one of those forms, then run sync --dry-run to verify the correction before syncing. Inside a code block, inline code, a page title, or a database property, none of those forms are available; remove the signed URL from that value or exclude the page from the sync instead.`;
 }

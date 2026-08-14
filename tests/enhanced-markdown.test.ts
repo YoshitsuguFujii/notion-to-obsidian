@@ -1777,6 +1777,21 @@ describe('transformEnhancedMarkdown', () => {
     expect(output).toContain('後続');
   });
 
+  it('リスト項目内で開いたtableの残りが後続の兄弟へ落ちても表として変換される', async () => {
+    // 字下げされた開始タグと`<colgroup>`はlistItemの中に、字下げのない`<tr>`
+    // 以降はlistの外へ分かれる。両者を元文書から繋ぎ直さないと表にならない。
+    const input =
+      '- 項目\n\t- 子\n\t<table>\n\t<colgroup>\n\t<col>\n\t</colgroup>\n<tr>\n<td>A</td>\n<td>B</td>\n</tr>\n</table>\n後続\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).not.toContain('<table');
+    expect(output).toContain('| A');
+    expect(output).toContain('B |');
+    expect(output).toContain('- 項目');
+    expect(output).toContain('後続');
+  });
+
   it('リスト境界をまたぐcallout分裂が巻き込んだ後続本文内の崩壊コードフェンスが正しく修復される', async () => {
     const input =
       '- item one\n  <callout icon="💡">\n  本文\n</callout>\n1. text\n   ```javascript\nconsole.log(1);\nconsole.log(2);\n   ```\n';

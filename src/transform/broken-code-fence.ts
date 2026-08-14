@@ -699,8 +699,11 @@ export interface CalloutCloseTrailingRange {
 // ここで複製する。callout/synced-block/synced-block-referenceの
 // リスト境界分裂検出はPhase 15でcallout専用からタグ名パラメータ化した。
 export type KnownBlockTagName =
-  'callout' | 'synced-block' | 'synced-block-reference';
+  'callout' | 'synced-block' | 'synced-block-reference' | 'table';
 
+// 崩壊コードフェンスのpre-scanが対象にするタグ。tableは型には含めるが
+// この一覧には入れない。tableの本文はセル要素だけで構成され、コードフェンスを
+// 直接持たないため、フェンスの保護範囲を確定する経路の対象にならない。
 const KNOWN_BLOCK_TAG_NAMES: readonly KnownBlockTagName[] = [
   'callout',
   'synced-block',
