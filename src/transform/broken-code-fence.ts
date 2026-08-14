@@ -195,7 +195,7 @@ function isCollapsedFenceTerminator(
 // 返す。CommonMarkの仕様上、インデント不足で崩壊した行はリスト全体を終了
 // させるため、崩壊が起こりうるのは最後のlistItemの末尾に限られる。
 // この構造条件はリストの種別に依らないため、番号付き・番号なしを区別しない
-// （findNestedUnclosedCalloutOpenHtmlと同じ判断）。
+// （findNestedUnclosedOpenTagHtmlと同じ判断）。
 function findTrailingBrokenCodeStart(
   list: List,
   sourceText: string,
@@ -678,7 +678,7 @@ function isUnclosedCalloutOpenParagraph(node: RootContent): boolean {
   );
 }
 
-export interface CalloutCloseTrailingRange {
+export interface KnownTagCloseTrailingRange {
   trailingStart: number;
   trailingEnd: number;
   // `</callout>`タグ自体の終端offset（trailingStartは後続の改行スキップ
@@ -711,7 +711,7 @@ const KNOWN_BLOCK_TAG_NAMES: readonly KnownBlockTagName[] = [
 ];
 
 // nodeの開始行が、tagName自身の開始タグ（`<tagName ...>`）であるかを
-// 判定する。findNestedUnclosedCalloutOpenHtmlと同じ境界判定
+// 判定する。findNestedUnclosedOpenTagHtmlと同じ境界判定
 // （タグ名の後にwhitespace/`>`/`/`を要求し、`synced-block`が
 // `synced-block-reference`のprefixとして誤マッチしないようにする）。
 function matchesOwnOpenTag(value: string, tagName: KnownBlockTagName): boolean {
@@ -719,11 +719,11 @@ function matchesOwnOpenTag(value: string, tagName: KnownBlockTagName): boolean {
   return openTagPattern.test(value.trim());
 }
 
-export function findCalloutCloseTrailingRange(
+export function findKnownTagCloseTrailingRange(
   sourceText: string,
   closeNode: RootContent,
   tagName: KnownBlockTagName = 'callout',
-): CalloutCloseTrailingRange | undefined {
+): KnownTagCloseTrailingRange | undefined {
   if (closeNode.type !== 'html') return undefined;
   const start = offsetOf(closeNode, 'start');
   const end = offsetOf(closeNode, 'end');
@@ -782,7 +782,7 @@ export function findSplitKnownBlockAfterList(
 ): SplitKnownBlockMatch | undefined {
   const list = children[listIndex];
   if (list === undefined || list.type !== 'list') return undefined;
-  const openNode = findNestedUnclosedCalloutOpenHtml(list, tagName);
+  const openNode = findNestedUnclosedOpenTagHtml(list, tagName);
   if (openNode === undefined) return undefined;
 
   let closeIndex = listIndex + 1;
@@ -830,7 +830,7 @@ function findNestedClosingTagHtml(
   return { closeNode: lastChild, previous };
 }
 
-export function findNestedUnclosedCalloutOpenHtml(
+export function findNestedUnclosedOpenTagHtml(
   list: List,
   tagName: KnownBlockTagName = 'callout',
 ): RootContent | undefined {
@@ -886,7 +886,7 @@ export function collectCollapsedCodeRanges(
       const trailingRange =
         nextNode === undefined
           ? undefined
-          : findCalloutCloseTrailingRange(sourceText, nextNode);
+          : findKnownTagCloseTrailingRange(sourceText, nextNode);
       if (trailingRange !== undefined) {
         const { trailingStart, trailingEnd } = trailingRange;
         if (trailingEnd > trailingStart) {
@@ -913,7 +913,7 @@ export function collectCollapsedCodeRanges(
       const trailingRange =
         tagName === undefined
           ? undefined
-          : findCalloutCloseTrailingRange(sourceText, node, tagName);
+          : findKnownTagCloseTrailingRange(sourceText, node, tagName);
       if (trailingRange !== undefined) {
         const { trailingStart, trailingEnd } = trailingRange;
         if (trailingEnd > trailingStart) {
@@ -956,7 +956,7 @@ export function collectCollapsedCodeRanges(
     }
     const splitMatch = findSplitKnownBlockAfterList(children, index, 'callout');
     if (splitMatch !== undefined) {
-      const trailingRange = findCalloutCloseTrailingRange(
+      const trailingRange = findKnownTagCloseTrailingRange(
         sourceText,
         splitMatch.closeNode,
       );

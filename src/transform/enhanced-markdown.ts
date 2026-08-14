@@ -12,9 +12,9 @@ import { buildMarkdownTableText } from './table-markdown.js';
 import { fencedCodeLineFlags } from './fence-scanner.js';
 import {
   collectCollapsedCodeRangesDeep,
-  findCalloutCloseTrailingRange,
+  findKnownTagCloseTrailingRange,
   findExtendedClosingFenceEnd,
-  findNestedUnclosedCalloutOpenHtml,
+  findNestedUnclosedOpenTagHtml,
   findSplitKnownBlockAfterList,
   findUnterminatedFenceStart,
   mergeProbeProtectedRanges,
@@ -1655,7 +1655,7 @@ function joinSplitCallouts(
     // 既知タグが未閉じになることは想定しない）。
     if (node.type === 'list') {
       let splitMatch: ReturnType<typeof findSplitKnownBlockAfterList>;
-      let closeRange: ReturnType<typeof findCalloutCloseTrailingRange>;
+      let closeRange: ReturnType<typeof findKnownTagCloseTrailingRange>;
       for (const tagName of inlineKnownTagNames) {
         const candidate = findSplitKnownBlockAfterList(
           children,
@@ -1663,7 +1663,7 @@ function joinSplitCallouts(
           tagName,
         );
         if (candidate === undefined) continue;
-        const candidateCloseRange = findCalloutCloseTrailingRange(
+        const candidateCloseRange = findKnownTagCloseTrailingRange(
           sourceText,
           candidate.closeNode,
           tagName,
@@ -1760,7 +1760,7 @@ function joinSplitCallouts(
     }
     const combined = `${openInfo.openingTag}${openInfo.bodyPrefix}${closeInfo.before}\n</callout>`;
     result.push({ type: 'html', value: combined });
-    const trailingRange = findCalloutCloseTrailingRange(sourceText, nextNode);
+    const trailingRange = findKnownTagCloseTrailingRange(sourceText, nextNode);
     const trailing =
       trailingRange !== undefined
         ? sourceText.slice(
@@ -1827,7 +1827,7 @@ function findSplitTable(
 ): SplitTableMatch | undefined {
   const list = children[listIndex];
   if (list === undefined || list.type !== 'list') return undefined;
-  const openNode = findNestedUnclosedCalloutOpenHtml(list, 'table');
+  const openNode = findNestedUnclosedOpenTagHtml(list, 'table');
   const openStart = openNode?.position?.start.offset;
   if (openStart === undefined) return undefined;
   // listItem内のhtmlノードはvalueから字下げが除かれるため、valueと元文書の
@@ -1838,7 +1838,7 @@ function findSplitTable(
   const closeIndex = listIndex + 1;
   const closeNode = children[closeIndex];
   if (closeNode === undefined) return undefined;
-  const closeRange = findCalloutCloseTrailingRange(
+  const closeRange = findKnownTagCloseTrailingRange(
     sourceText,
     closeNode,
     'table',
