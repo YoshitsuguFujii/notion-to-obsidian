@@ -1792,6 +1792,18 @@ describe('transformEnhancedMarkdown', () => {
     expect(output).toContain('後続');
   });
 
+  it('閉じタグと同じ行に本文が続く分裂tableは繋ぎ直さずHTMLのまま保持する', async () => {
+    // 閉じタグの後ろが改行でない場合、どこまでが表でどこからが地の文かを
+    // 元文書から証明できない。既存のtable変換と同じく変換しない。
+    const input =
+      '- 項目\n\t- 子\n\t<table>\n\t<colgroup>\n\t<col>\n\t</colgroup>\n<tr>\n<td>A</td>\n<td>B</td>\n</tr>\n</table>同じ行の続き\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('<table>');
+    expect(output).toContain('同じ行の続き');
+  });
+
   it('リスト境界をまたぐcallout分裂が巻き込んだ後続本文内の崩壊コードフェンスが正しく修復される', async () => {
     const input =
       '- item one\n  <callout icon="💡">\n  本文\n</callout>\n1. text\n   ```javascript\nconsole.log(1);\nconsole.log(2);\n   ```\n';

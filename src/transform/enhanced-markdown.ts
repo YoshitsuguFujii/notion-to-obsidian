@@ -1845,6 +1845,15 @@ function findSplitTable(
   );
   if (closeRange === undefined || closeRange.closeTagEnd <= openStart)
     return undefined;
+  // 閉じタグの後ろが改行でもノード終端でもない場合は繋ぎ直さない。どこまでが表で
+  // どこからが地の文かを元文書から証明できないため（分裂していないtableに対する
+  // splitKnownBlockWithTagsの判定と同じ。要素全体を切り出す経路ではその判定を
+  // 通らないので、ここで同じ条件を課す）。
+  const afterCloseTag = sourceText.slice(
+    closeRange.closeTagEnd,
+    closeRange.trailingEnd,
+  );
+  if (afterCloseTag !== '' && !/^\r?\n/u.test(afterCloseTag)) return undefined;
   const element = sourceText.slice(openStart, closeRange.closeTagEnd);
   const split = splitKnownBlockWithTags(element, 'table');
   if (split === undefined || tableMarkdown(split.body) === undefined)
