@@ -1833,6 +1833,35 @@ describe('transformEnhancedMarkdown', () => {
     expect(output).toContain('次の項目');
   });
 
+  it('段落へ吸収されたcolumnsの後続に落ちたコードフェンスが空行で切れてもコードブロックとして修復される', async () => {
+    // type 7の`<columns>`は直前の段落を中断できず段落へ吸収される。字下げのない
+    // `<tr>`がtype 6として段落を中断し、後続をまとめて吸収する。そのノードの末尾に
+    // あるコードフェンスは本文の空行で切れ、閉じフェンスは後続の兄弟へ落ちる。
+    const input =
+      '導入の段落\n<columns>\n\t<column ratio="50">\n\t\t<table>\n<tr>\n<td>A</td>\n</tr>\n</table>\n\t</column>\n</columns>\n- 項目\n\t- 子\n\t```sql\nselect 1;\n\nselect 2;\n\t```\n- 次の項目\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).not.toContain('\\`\\`\\`');
+    expect(output).toContain('```sql');
+    expect(output).toContain('select 1;');
+    expect(output).toContain('select 2;');
+    expect(output).toContain('導入の段落');
+    // 閉じフェンスより後ろの本文は、消費済みの兄弟として二重に出力されない
+    expect(output.split('次の項目')).toHaveLength(2);
+  });
+
+  it('段落へ吸収されたcolumnsの後続本文は、フェンス拡張が不要でも一度だけ出力される', async () => {
+    const input =
+      '導入の段落\n<columns>\n\t<column ratio="50">\n\t\t<table>\n<tr>\n<td>A</td>\n</tr>\n</table>\n\t</column>\n</columns>\n巻き込まれた本文\n\n独立した段落\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('導入の段落');
+    expect(output.split('巻き込まれた本文')).toHaveLength(2);
+    expect(output.split('独立した段落')).toHaveLength(2);
+  });
+
   it('閉じタグと同じ行に本文が続く分裂tableは繋ぎ直さずHTMLのまま保持する', async () => {
     // 閉じタグの後ろが改行でない場合、どこまでが表でどこからが地の文かを
     // 元文書から証明できない。既存のtable変換と同じく変換しない。

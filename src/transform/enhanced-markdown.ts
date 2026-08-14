@@ -2084,9 +2084,34 @@ function transformParent(
         if (absorbed.before.trim() !== '')
           transformed.push(...transformedFragmentNodes(absorbed.before));
         transformed.push(...transformedFragmentNodes(absorbedColumnsText));
-        if (trailing.trim() !== '')
-          transformed.push(...transformedFragmentNodes(trailing));
-        childIndex = consumed.nextIndex;
+        let nextIndex = consumed.nextIndex;
+        if (trailing.trim() !== '') {
+          // trailingは元文書の連続したスライスなので、他の既知タグ分岐と同じく
+          // 絶対offsetを渡せる。transformedFragmentNodesは座標系を持たず
+          // protectedRangesを渡せないため、trailing末尾で開いたままのフェンスを
+          // 元文書側の閉じフェンスまで伸ばす経路に到達できなかった。
+          // （before・columns本文は元文書のスライスではない派生文字列なので、
+          //  こちらはtransformedFragmentNodesのままにする。）
+          const fromIndex = childIndex + 1;
+          const expansion = expandTrailingHtmlFragment(trailing, {
+            trailingStart: absorbed.trailingStart,
+            fullSourceText: sourceText,
+            protectedRanges,
+            alignConsumedEnd: (consumedEnd) =>
+              alignConsumedSiblings(siblings, fromIndex, consumedEnd)
+                ?.alignedEnd,
+          });
+          transformed.push(...expansion.nodes);
+          // 既にtrailingへ含めた兄弟（consumed）と、拡張が追加で消費した兄弟の
+          // 大きい方まで読み飛ばす。片方だけを見ると、もう片方に含まれる兄弟を
+          // 次のループで再び出力してしまう。
+          nextIndex = nextIndexAfterConsumed(
+            siblings,
+            fromIndex,
+            Math.max(consumed.alignedEnd, expansion.consumedEnd ?? 0),
+          );
+        }
+        childIndex = nextIndex;
         continue;
       }
       transformed.push(

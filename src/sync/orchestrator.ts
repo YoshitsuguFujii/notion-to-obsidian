@@ -216,7 +216,12 @@ const TOOL_VERSION = '0.1.0';
 // (2) 保護範囲と修復側の照合がbyte一致で、字下げされたフェンスでは行頭とマーカー
 // 先頭の1文字差で外れていた。扱う単位がフェンス行なので照合も行単位へ揃えた。
 // リスト内に字下げしたコードフェンスを持つページの生成物が変わる。
-const TRANSFORM_VERSION = '38';
+// v39: 段落へ吸収されたcolumnsの後続に落ちたコードフェンスが修復されず、
+// コード本文が地の文として出力される欠陥を直した。この分岐だけがtrailingを
+// 座標系を持たない経路へ渡しており、元文書側の閉じフェンスまで伸ばす仕組みに
+// 到達できなかった。他の既知タグ分岐と同じ形へ揃える。
+// columnsを含むページの生成物が変わる。
+const TRANSFORM_VERSION = '39';
 function signedUrlSafetyMessage(notionIds: ReadonlySet<string>): string {
   return `Cannot safely process retained Notion signed asset URLs on page ID(s): ${[...notionIds].sort().join(', ')}. One or more URLs could not be parsed, or their extent could not be determined from the surrounding syntax. A URL is only safe to process inside a Markdown link or image destination, an autolink such as <URL>, or a quoted HTML attribute; a bare URL is not, even when it is the whole value. In Notion, put the URL into one of those forms, then run sync --dry-run to verify the correction before syncing. Inside a code block, inline code, a page title, or a database property, none of those forms are available; remove the signed URL from that value or exclude the page from the sync instead.`;
 }
