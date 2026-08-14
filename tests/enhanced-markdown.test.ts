@@ -1792,6 +1792,19 @@ describe('transformEnhancedMarkdown', () => {
     expect(output).toContain('後続');
   });
 
+  it('閉じタグが後続リストの末尾項目に吸収されたsynced_blockも結合して展開する', async () => {
+    // 閉じ側の探索はcalloutとsynced_block系で共有している。
+    const input =
+      '- 親\n\t- 子\n<synced_block url="https://example.com/a">\n\t本文\n\t1. 一\n</synced_block>\n後続\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).not.toContain('<synced_block');
+    expect(output).toContain('本文');
+    expect(output).toContain('一');
+    expect(output).toContain('後続');
+  });
+
   it('閉じタグと同じ行に本文が続く分裂tableは繋ぎ直さずHTMLのまま保持する', async () => {
     // 閉じタグの後ろが改行でない場合、どこまでが表でどこからが地の文かを
     // 元文書から証明できない。既存のtable変換と同じく変換しない。

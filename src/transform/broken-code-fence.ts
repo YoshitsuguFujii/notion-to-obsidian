@@ -796,6 +796,10 @@ export function findSplitKnownBlockAfterList(
   const closeNode = nested?.closeNode ?? candidate;
   if (!startsWithClosingTag(closeNode, tagName)) return undefined;
 
+  // 閉じタグが入れ子listの中にある場合はその直前のノードを本文終端に使う。
+  // 入れ子でない場合と、入れ子だが閉じタグだけの単一項目listだった場合は、
+  // どちらもlist自体の直前の兄弟へ落とす（後者ではlistが閉じタグ以外の内容を
+  // 持たないため、本文終端としては同じ位置になる）。
   const previous = nested?.previous ?? children[closeIndex - 1];
   const openStart = offsetOf(openNode, 'start');
   const bodyEnd =
