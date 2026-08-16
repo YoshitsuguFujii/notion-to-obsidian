@@ -9,7 +9,13 @@ import {
   unicodeWhitespace,
 } from 'micromark-util-character';
 import { buildMarkdownTableText } from './table-markdown.js';
-import { fencedCodeLineFlags } from './fence-scanner.js';
+import {
+  closesFence,
+  fencedCodeLineFlags,
+  fencedCodeLineKinds,
+  openingFence,
+} from './fence-scanner.js';
+import type { FenceLineKind } from './fence-scanner.js';
 import {
   collectCollapsedCodeRangesDeep,
   findKnownTagCloseTrailingRange,
@@ -775,6 +781,89 @@ function matchingKnownTagRange(
   return undefined;
 }
 
+// Notion Markdown APIは、callout・synced-block系の本文の各構造行の先頭へ
+// タブ1文字を付けて出力する。これを残したまま`> `を付けると、CommonMarkが
+// タブを4カラムのインデントとして解釈し、箇条書きもfenced codeも認識され
+// なくなる（実Vaultで描画崩れを確認）。
+//
+// 実測で確定しているのはタブ1文字という形だけなので、剥がす量もタブ1文字に
+// 固定する。先頭空白列をまとめて構造由来と見なすと、著者が意図して付けた
+// 水平インデントや箇条書きのネストまで平坦化してしまう。
+//
+// ここでの判定は次の契約に依存する。構造行は必ずタブ1文字で始まり、Notionは
+// code本文を字下げせずそのまま出力し、開始フェンスには対応する閉じフェンスが
+// 必ず出力される。
+//
+// この契約の下では、著者のcode本文にタブ付きのフェンスmarker行があっても、
+// その後ろに本物の閉じフェンスが続くため閉じ候補が2つ以上になり、本文全体が
+// 拒否される。つまり著者由来のタブは書き換わらない。閉じ候補がちょうど1つに
+// 定まる本文では、そのタブ付きmarker行は構造行の閉じフェンスである。
+//
+// 契約から外れる入力（著者のcode本文にタブ付きmarker行があり、かつ本物の
+// 閉じフェンスを欠くもの）では両者が同一の文字列になり判別できない。この
+// 場合は唯一の候補を閉じフェンスとして扱う（既知の制約）。
+const STRUCTURE_INDENT = '\t';
+
+// 構造インデントを除去できた本文を返す。除去対象がない場合と、構造インデント
+// として説明できず除去を拒否した場合はいずれもundefinedを返し、呼び出し元は
+// 元の本文をそのまま使う。誤って剥がすのはfail-closedより悪い（安全不変条件8）。
+//
+// code本文（kindがcontentの行）は1バイトも変えない。これはこの関数単体の契約で
+// あり、呼び出し元が本文の前後で行う境界処理とは別の話である。
+function stripStructureIndent(body: string): string | undefined {
+  const lines = body.split('\n');
+  const firstNonBlankLine = lines.find((line) => line.trim() !== '');
+  if (firstNonBlankLine === undefined) return undefined;
+  if (!firstNonBlankLine.startsWith(STRUCTURE_INDENT)) return undefined;
+
+  // openingFenceは行頭スペース3つまでしか許容せずタブを許さないため、
+  // 構造インデントを剥がした後の文字列でないとフェンスを検出できない。
+  const probe = lines.map((line) =>
+    line.startsWith(STRUCTURE_INDENT)
+      ? line.slice(STRUCTURE_INDENT.length)
+      : line,
+  );
+  const kinds = fencedCodeLineKinds(probe);
+  if (hasNonUniqueFenceClosingCandidate(probe, kinds)) return undefined;
+
+  const explainedByStructureIndent = lines.every(
+    (line, index) =>
+      kinds[index] === 'content' ||
+      line.trim() === '' ||
+      line.startsWith(STRUCTURE_INDENT),
+  );
+  if (!explainedByStructureIndent) return undefined;
+
+  return lines
+    .map((line, index) => (kinds[index] === 'content' ? line : probe[index]!))
+    .join('\n');
+}
+
+// 開始フェンスに対する閉じ候補がちょうど1つに定まらない本文を検出する
+// （候補が2つ以上の場合と、1つも無い＝閉じない場合の両方をtrueにする）。構造インデントを剥がした後の文字列では、code本文として書かれた
+// タブ付きのmarker行と、Notionが構造インデントを付けた本物の閉じフェンスが
+// 同じ文字列になり、走査結果からは区別できない。どちらとも解釈できる本文は
+// 除去せず元のまま残す。
+//
+// 同種同長のfenced codeが本文に2つ以上ある正当な本文もここで拒否する
+// （既知の制約）。実データの検証コーパス（callout 43件）では、この規則で
+// 新たに拒否される本文は観測されていない。
+function hasNonUniqueFenceClosingCandidate(
+  probe: readonly string[],
+  kinds: readonly FenceLineKind[],
+): boolean {
+  for (const [index, line] of probe.entries()) {
+    if (kinds[index] !== 'opening') continue;
+    const fence = openingFence(line);
+    if (fence === undefined) return true;
+    const closingCandidates = probe
+      .slice(index + 1)
+      .filter((candidate) => closesFence(candidate, fence)).length;
+    if (closingCandidates !== 1) return true;
+  }
+  return false;
+}
+
 // Notionの同期ブロック（synced_block、リネーム後synced-block）は、複数箇所に
 // 同一内容を複製表示するUI機能であり、片方向ミラーであるObsidian側では
 // 複製元・複製先の区別に意味が無い。タグを外し中身をそのまま段落として残す。
@@ -802,7 +891,15 @@ function knownTagExpansion(
   const trimmed = value.trim();
   const range = matchingKnownTagRange(trimmed, tagName);
   if (range === undefined) return undefined;
-  const body = trimmed.slice(range.bodyStart, range.closingStart).trim();
+  const rawBody = trimmed.slice(range.bodyStart, range.closingStart);
+  const stripped = stripStructureIndent(rawBody);
+  // 構造インデントを除去できたときだけ、最初の非空行の水平インデントを残す
+  // 境界処理へ切り替える。除去しなかった経路で境界処理まで変えると、
+  // 除去を拒否したのに出力が変わってしまう。
+  const body =
+    stripped === undefined
+      ? rawBody.trim()
+      : stripped.replace(/^(?:[ \t]*\r?\n)+/u, '').trimEnd();
   const rawTrailing = trimmed.slice(range.closingEnd);
   const trailing = rawTrailing.replace(/^\r?\n/u, '');
   const newlineSkip = rawTrailing.length - trailing.length;

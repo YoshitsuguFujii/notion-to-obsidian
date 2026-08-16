@@ -2690,3 +2690,163 @@ describe('columnsの境界ケース', () => {
     expect(output).not.toMatch(/^\| A \|/mu);
   });
 });
+
+// Notion Markdown APIはcallout・synced-block系の本文の各構造行へタブ1文字を
+// 付けて出力する。この構造インデントを残したままblockquoteへ入れると、
+// CommonMarkがタブを4カラムのインデントとして解釈し、箇条書きもfenced code
+// も認識されなくなる（実Vaultで描画崩れを確認）。構造行からタブ1文字だけを
+// 取り除き、code本文と著者の意味的なインデントは保つことを固定する。
+describe('callout・synced-block本文の構造インデント除去', () => {
+  it('構造インデント付きの箇条書きがblockquote内で箇条書きとして解釈される形になる', async () => {
+    const input =
+      '<callout icon="💡">\n\t導入文\n\t- 一つ目\n\t- 二つ目\n</callout>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe('> [!note]\n> 導入文\n> - 一つ目\n> - 二つ目\n');
+  });
+
+  it('入れ子の箇条書きは構造インデント1段分だけ取り除き相対インデントを保つ', async () => {
+    const input =
+      '<callout icon="💡">\n\t- 親\n\t\t- 子\n\t\t\t- 孫\n</callout>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe('> [!note]\n> - 親\n> \t- 子\n> \t\t- 孫\n');
+  });
+
+  it('fenced codeの開始行と閉じ行は行頭へ寄せ、code本文は1バイトも変えない', async () => {
+    const input =
+      '<callout>\n\t説明\n\t```ruby\nclass A\n  def b\n\t  タブ始まりの本文\n  end\nend\n\t```\n</callout>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe(
+      '> [!note]\n> 説明\n> ```ruby\n> class A\n>   def b\n> \t  タブ始まりの本文\n>   end\n> end\n> ```\n',
+    );
+  });
+
+  it('fenced code内の空行のみのcode本文は元の文字列のまま維持される', async () => {
+    const input = '<callout>\n\t```\nA\n\nB\n\t```\n</callout>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe('> [!note]\n> ```\n> A\n>\n> B\n> ```\n');
+  });
+
+  it('構造インデントを持たない著者記述の本文は変換結果が変わらない', async () => {
+    const input = '<callout>\n本文A\n本文B\n</callout>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe('> [!note]\n> 本文A\n> 本文B\n');
+  });
+
+  it('構造インデントに続く意味的な水平インデントは最初の行でも保たれる', async () => {
+    const input =
+      '<callout>\n\t  字下げした一行目\n\t  字下げした二行目\n</callout>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe(
+      '> [!note]\n>   字下げした一行目\n>   字下げした二行目\n',
+    );
+  });
+
+  it('フェンス外の非空行で構造インデントが混在する場合は一部だけ除去せず元の本文を保つ', async () => {
+    const input = '<callout>\n\t構造行\n混在した行\n\t構造行\n</callout>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe('> [!note]\n> 構造行\n> 混在した行\n> \t構造行\n');
+  });
+
+  it('code本文に閉じフェンスに見える構造インデント付きの行がある場合は対応が定まらないため元の本文を保つ', async () => {
+    const input =
+      '<callout>\n\t```markdown\n\t```\n\tコード\n\t```\n</callout>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe(
+      '> [!note]\n> ```markdown\n> \t```\n> \tコード\n> \t```\n',
+    );
+  });
+
+  it('同種同長のfenced codeが本文に2つある場合は対応が定まらないため元の本文を保つ', async () => {
+    const input =
+      '<callout>\n\t```\nA\n\t```\n\t間の文\n\t```\nB\n\t```\n</callout>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe(
+      '> [!note]\n> ```\n> A\n> \t```\n> \t間の文\n> \t```\n> B\n> \t```\n',
+    );
+  });
+
+  it('marker種別の異なるfenced codeが1つずつなら対応が定まり両方とも除去される', async () => {
+    const input = '<callout>\n\t```\nA\n\t```\n\t~~~\nB\n\t~~~\n</callout>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe('> [!note]\n> ```\n> A\n> ```\n> ~~~\n> B\n> ~~~\n');
+  });
+
+  it('閉じないフェンスを含む本文は対応が定まらないため元の本文を保つ', async () => {
+    const input = '<callout>\n\t説明\n\t```ruby\nコード\n</callout>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe('> [!note]\n> 説明\n> \t```ruby\n> コード\n');
+  });
+
+  it('CRLF入力でもフェンス境界を保ちcode本文を変えずに構造インデントを除去する', async () => {
+    const input =
+      '<callout>\r\n\t説明\r\n\t```ruby\r\nコード\r\n\t```\r\n</callout>\r\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toContain('> ```ruby');
+    expect(output).toContain('> コード');
+    expect(output).not.toContain('> \t```');
+  });
+
+  it('構造インデントを欠くフェンス行がある本文は一部だけ除去せず元の本文を保つ', async () => {
+    const input = '<callout>\n\t説明\n```\nコード\n```\n</callout>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe('> [!note]\n> 説明\n> ```\n> コード\n> ```\n');
+  });
+
+  // 構造インデントを持つ行は構造行であり、code本文はNotionが字下げせず
+  // そのまま出力する、という実測済みの契約に従って解釈する。この本文は
+  // 「空のfenced codeと、それに続く構造行」であって、閉じフェンスを欠いた
+  // code本文ではない。
+  it('構造インデント付きのフェンス行は閉じ候補が定まる限り構造行として扱う', async () => {
+    const input = '<callout>\n\t```python\n\t```\n\tコード\n</callout>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe('> [!note]\n> ```python\n> ```\n> コード\n');
+  });
+
+  it('複数行のsynced-block-reference本文がindented codeにならず段落として展開される', async () => {
+    const input =
+      '<synced_block_reference url="https://example.com">\n\t一行目\n\t二行目\n</synced_block_reference>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe('一行目\n二行目\n');
+  });
+
+  it('複数行のsynced-block本文がindented codeにならず段落として展開される', async () => {
+    const input =
+      '<synced_block url="https://example.com">\n\t一行目\n\t二行目\n</synced_block>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).not.toMatch(/^ {4}/mu);
+    expect(output).toContain('一行目');
+    expect(output).toContain('二行目');
+  });
+});
