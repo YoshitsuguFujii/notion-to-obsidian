@@ -789,9 +789,13 @@ function matchingKnownTagRange(
 // 表示崩れを引き起こすことが判明した。Phase 10/11のcallout trailing
 // 処理と同型のパターンで、trailingを分離して呼び出し元で独立に
 // 再parse・修復する設計へ変更した（Phase 12）。
+// tagNameをInlineKnownTagNameへ限定しているのは、本文をそのまま中身として
+// 扱う（開始・閉じタグを含めない）契約がcalloutとsynced-block系にしか
+// 成り立たないため。tableは本文へタグを含める必要があり、columnsは
+// 専用のstrict parserを通す。
 function knownTagExpansion(
   value: string,
-  tagName: KnownTrailingSplitTagName,
+  tagName: InlineKnownTagName,
   valueStartOffset?: number,
 ): KnownTagExpansion | undefined {
   const leadingTrim = value.length - value.trimStart().length;
