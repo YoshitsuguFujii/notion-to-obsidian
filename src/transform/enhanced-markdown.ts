@@ -1157,8 +1157,7 @@ function nextIndexAfterConsumed(
   );
 }
 
-interface AppendTrailingExpansionOptions {
-  target: RootContent[];
+interface TrailingExpansionOptions {
   trailing: string;
   trailingStart: number | undefined;
   fullSourceText: string;
@@ -1168,8 +1167,16 @@ interface AppendTrailingExpansionOptions {
   additionalConsumedEnd?: number | undefined;
 }
 
-function appendExpandedTrailingAndGetNextIndex({
-  target,
+interface TrailingExpansionAndNextIndex {
+  nodes: RootContent[];
+  nextIndex: number;
+}
+
+// expandTrailingHtmlFragmentの呼び出しと、それに続く「次に処理する兄弟indexの
+// 算出」（nextIndexAfterConsumed）はtrailing展開を扱うすべての呼び出し元で必ず対に
+// なる。この対応を1箇所へ集約し、結果配列への追加は呼び出し元に委ねる（この関数は
+// 展開結果を計算するだけで、呼び出し元の結果配列を直接変更しない）。
+function computeTrailingExpansion({
   trailing,
   trailingStart,
   fullSourceText,
@@ -1177,7 +1184,7 @@ function appendExpandedTrailingAndGetNextIndex({
   siblings,
   fromIndex,
   additionalConsumedEnd,
-}: AppendTrailingExpansionOptions): number {
+}: TrailingExpansionOptions): TrailingExpansionAndNextIndex {
   const expansion = expandTrailingHtmlFragment(
     trailing,
     trailingStart === undefined
@@ -1190,11 +1197,13 @@ function appendExpandedTrailingAndGetNextIndex({
             alignConsumedSiblings(siblings, fromIndex, consumedEnd)?.alignedEnd,
         },
   );
-  target.push(...expansion.nodes);
   const consumedEnd =
     Math.max(expansion.consumedEnd ?? 0, additionalConsumedEnd ?? 0) ||
     undefined;
-  return nextIndexAfterConsumed(siblings, fromIndex, consumedEnd);
+  return {
+    nodes: expansion.nodes,
+    nextIndex: nextIndexAfterConsumed(siblings, fromIndex, consumedEnd),
+  };
 }
 
 function inlineParagraph(children: readonly PhrasingContent[]): RootContent[] {
@@ -1759,8 +1768,7 @@ function joinSplitCallouts(
         let nextIndex = splitMatch.closeIndex + 1;
         if (trailing.length > 0) {
           const fromIndex = nextIndex;
-          nextIndex = appendExpandedTrailingAndGetNextIndex({
-            target: result,
+          const expansion = computeTrailingExpansion({
             trailing,
             trailingStart: closeRange.trailingStart,
             fullSourceText: sourceText,
@@ -1768,6 +1776,8 @@ function joinSplitCallouts(
             siblings: children,
             fromIndex,
           });
+          result.push(...expansion.nodes);
+          nextIndex = expansion.nextIndex;
         }
         index = nextIndex;
         continue;
@@ -1814,8 +1824,7 @@ function joinSplitCallouts(
     let nextIndex = index + 2;
     if (trailing.length > 0) {
       const fromIndex = nextIndex;
-      nextIndex = appendExpandedTrailingAndGetNextIndex({
-        target: result,
+      const expansion = computeTrailingExpansion({
         trailing,
         trailingStart: trailingRange?.trailingStart,
         fullSourceText: sourceText,
@@ -1823,6 +1832,8 @@ function joinSplitCallouts(
         siblings: children,
         fromIndex,
       });
+      result.push(...expansion.nodes);
+      nextIndex = expansion.nextIndex;
     }
     index = nextIndex;
   }
@@ -1929,8 +1940,7 @@ function joinSplitTables(
     const trailing = sourceText.slice(match.trailingStart, match.trailingEnd);
     if (trailing.length > 0) {
       const fromIndex = nextIndex;
-      nextIndex = appendExpandedTrailingAndGetNextIndex({
-        target: result,
+      const expansion = computeTrailingExpansion({
         trailing,
         trailingStart: match.trailingStart,
         fullSourceText: sourceText,
@@ -1938,6 +1948,8 @@ function joinSplitTables(
         siblings: children,
         fromIndex,
       });
+      result.push(...expansion.nodes);
+      nextIndex = expansion.nextIndex;
     }
     index = nextIndex;
   }
@@ -2117,8 +2129,7 @@ function transformParent(
           // 既にtrailingへ含めた兄弟（consumed）と、拡張が追加で消費した兄弟の
           // 大きい方まで読み飛ばす。片方だけを見ると、もう片方に含まれる兄弟を
           // 次のループで再び出力してしまう。
-          nextChildIndex = appendExpandedTrailingAndGetNextIndex({
-            target: transformed,
+          const expansion = computeTrailingExpansion({
             trailing,
             trailingStart: absorbed.trailingStart,
             fullSourceText: sourceText,
@@ -2127,6 +2138,8 @@ function transformParent(
             fromIndex,
             additionalConsumedEnd: consumed.alignedEnd,
           });
+          transformed.push(...expansion.nodes);
+          nextChildIndex = expansion.nextIndex;
         }
         childIndex = nextChildIndex;
         continue;
@@ -2172,8 +2185,7 @@ function transformParent(
           ),
         });
         const fromIndex = childIndex + 1;
-        nextChildIndex = appendExpandedTrailingAndGetNextIndex({
-          target: transformed,
+        const expansion = computeTrailingExpansion({
           trailing: calloutExpansion.trailing,
           trailingStart: calloutExpansion.trailingStart,
           fullSourceText: sourceText,
@@ -2184,6 +2196,8 @@ function transformParent(
           // 切り出しの時点で既に後続の兄弟を取り込んでいる。大きい方を採る。
           additionalConsumedEnd: reunited?.consumedEnd,
         });
+        transformed.push(...expansion.nodes);
+        nextChildIndex = expansion.nextIndex;
         childIndex = nextChildIndex;
         continue;
       }
@@ -2213,8 +2227,7 @@ function transformParent(
         for (const node of fragment.children) restoreUnderscoreTagsDeep(node);
         transformed.push(...fragment.children);
         const fromIndex = childIndex + 1;
-        nextChildIndex = appendExpandedTrailingAndGetNextIndex({
-          target: transformed,
+        const expansion = computeTrailingExpansion({
           trailing: columnsSplit.trailing,
           trailingStart: columnsSplit.trailingStart,
           fullSourceText: sourceText,
@@ -2222,6 +2235,8 @@ function transformParent(
           siblings,
           fromIndex,
         });
+        transformed.push(...expansion.nodes);
+        nextChildIndex = expansion.nextIndex;
         childIndex = nextChildIndex;
         continue;
       }
@@ -2240,8 +2255,7 @@ function transformParent(
         for (const node of fragment.children) restoreUnderscoreTagsDeep(node);
         transformed.push(...fragment.children);
         const fromIndex = childIndex + 1;
-        nextChildIndex = appendExpandedTrailingAndGetNextIndex({
-          target: transformed,
+        const expansion = computeTrailingExpansion({
           trailing: tableSplit.trailing,
           trailingStart: tableSplit.trailingStart,
           fullSourceText: sourceText,
@@ -2249,6 +2263,8 @@ function transformParent(
           siblings,
           fromIndex,
         });
+        transformed.push(...expansion.nodes);
+        nextChildIndex = expansion.nextIndex;
         childIndex = nextChildIndex;
         continue;
       }
@@ -2271,8 +2287,7 @@ function transformParent(
         for (const node of fragment.children) restoreUnderscoreTagsDeep(node);
         transformed.push(...fragment.children);
         const fromIndex = childIndex + 1;
-        nextChildIndex = appendExpandedTrailingAndGetNextIndex({
-          target: transformed,
+        const expansion = computeTrailingExpansion({
           trailing: syncedBlock.trailing,
           trailingStart: syncedBlock.trailingStart,
           fullSourceText: sourceText,
@@ -2280,6 +2295,8 @@ function transformParent(
           siblings,
           fromIndex,
         });
+        transformed.push(...expansion.nodes);
+        nextChildIndex = expansion.nextIndex;
         childIndex = nextChildIndex;
         continue;
       }
