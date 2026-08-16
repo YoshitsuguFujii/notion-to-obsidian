@@ -119,6 +119,37 @@ code block に描画される場合がある。本文の削除・書き換えは
 `normalizeEmptyBlocks` が「字下げされた空ブロックは変更しない」ことを明示的に保証しており、
 別経路からその方針を崩さないため、変換対象に含めていない。
 
+### callout・synced-block 本文の構造インデント（実データ実測・2026-08-16）
+
+実データで確認した範囲では、Notion Markdown API は `callout` および `synced_block` 本文の構造行へ
+先頭タブ1文字を付けて出力する。検証コーパス8ページの callout 43件では、本文の非空行が全てタブ始まり
+のものが41件、インデントなしが0件、混在が2件だった。`synced_block_reference` の複数行本文は実データ
+では未観測だが、本ツールでは callout・`synced_block` と同じ `knownTagExpansion` の本文契約を適用し、
+合成入力による公開API回帰テストで構造タブ除去を固定している。
+
+混在2件はいずれも fenced code を含む本文で、opening・closing フェンス行には構造タブが付き、
+code 本文は Notion が追加字下げせず著者の内容をそのまま出力していた。fenced code を含む
+callout・synced-block 2件では、タブで始まる code 本文行は観測されなかった。`synced_block` 本文にも
+同じ構造タブを確認した。
+
+この構造タブを残したまま `> ` を付けると、CommonMark が blockquote 内のタブを4カラム相当の
+インデントとして解釈するため、callout 内の箇条書きが箇条書きとして認識されず `- ` がリテラル表示に
+なり、fenced code もフェンスとして認識されない（実Vaultで描画崩れを確認）。
+
+#### 本ツールでの扱い
+
+TRANSFORM_VERSION 40 から、well-formed な Notion 出力を対象に構造タブ1文字だけを除去する。
+code 本文は変更せず、構造インデントで説明できない本文またはフェンス対応が一意でない本文は未変換で
+残す。
+
+#### 既知の制約
+
+- 同一本文に同種・同長の fenced code が2つ以上ある場合は、安全側に本文全体を未変換で残す
+- 著者の code 本文にタブ付き marker 行があり、本物の closing を欠く契約外入力は、構造上の closing と
+  文字列だけでは判別できない
+- 通常本文の途中に空行を含む callout は、HTML ブロックが空行で終端するため単一ノードにならず、
+  この除去経路に到達しない
+
 ## Enhanced Markdown の既知の変換欠陥（実Vault実測・2026-08-02）
 
 `src/transform/enhanced-markdown.ts`が変換する "Enhanced Markdown" 文字列（Markdown API `retrieveMarkdown`が返す`markdown`フィールドの内容）に、Notion側の出力形式に起因する5件の変換欠陥が実データで確認された。実Vault（notion-to-obsidian管理下、31ファイル）を目視・remark再現テストで実測した。
