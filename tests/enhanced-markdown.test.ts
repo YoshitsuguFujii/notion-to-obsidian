@@ -2805,9 +2805,21 @@ describe('callout・synced-block本文の構造インデント除去', () => {
 
     const output = await transformEnhancedMarkdown(input);
 
-    expect(output).toContain('> ```ruby');
-    expect(output).toContain('> コード');
-    expect(output).not.toContain('> \t```');
+    expect(output).toBe(
+      '> [!note]\n> 説明\r\n> ```ruby\r\n> コード\r\n> ```\n',
+    );
+  });
+
+  // 構造タブを剥がした後に残る水平インデントは著者由来なので保つ。4スペース
+  // 以上ならblockquote内でindented codeとして描画されるが、それは著者が
+  // 書いたとおりの解釈であり、構造タブが残って全行が崩れる従来とは異なる。
+  it('構造インデントに続く水平インデントが4スペースでもそのまま保たれる', async () => {
+    const input =
+      '<callout>\n\t    字下げ4スペース\n\t    二行目\n</callout>\n';
+
+    const output = await transformEnhancedMarkdown(input);
+
+    expect(output).toBe('> [!note]\n>     字下げ4スペース\n>     二行目\n');
   });
 
   it('構造インデントを欠くフェンス行がある本文は一部だけ除去せず元の本文を保つ', async () => {
