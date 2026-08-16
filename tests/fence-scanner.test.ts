@@ -54,10 +54,9 @@ describe('fencedCodeLineKinds', () => {
     ]);
   });
 
-  it('同一入力に対しflagsはoutside以外をtrueとした結果と一致する', () => {
-    const lines = ['before', '```js', 'const a = 1;', '```', 'after'];
-    expect(fencedCodeLineFlags(lines)).toEqual(
-      fencedCodeLineKinds(lines).map((kind) => kind !== 'outside'),
-    );
+  it('flagsは開始フェンス行と閉じフェンス行自体もフェンス内として返す', () => {
+    expect(
+      fencedCodeLineFlags(['before', '```js', 'const a = 1;', '```', 'after']),
+    ).toEqual([false, true, true, true, false]);
   });
 });

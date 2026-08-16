@@ -818,13 +818,13 @@ function stripStructureIndent(body: string): string | undefined {
 
   // openingFenceは行頭スペース3つまでしか許容せずタブを許さないため、
   // 構造インデントを剥がした後の文字列でないとフェンスを検出できない。
-  const probe = lines.map((line) =>
+  const strippedLines = lines.map((line) =>
     line.startsWith(STRUCTURE_INDENT)
       ? line.slice(STRUCTURE_INDENT.length)
       : line,
   );
-  const kinds = fencedCodeLineKinds(probe);
-  if (hasNonUniqueFenceClosingCandidate(probe, kinds)) return undefined;
+  const kinds = fencedCodeLineKinds(strippedLines);
+  if (lacksUniqueFenceClosing(strippedLines, kinds)) return undefined;
 
   const explainedByStructureIndent = lines.every(
     (line, index) =>
@@ -835,12 +835,15 @@ function stripStructureIndent(body: string): string | undefined {
   if (!explainedByStructureIndent) return undefined;
 
   return lines
-    .map((line, index) => (kinds[index] === 'content' ? line : probe[index]!))
+    .map((line, index) =>
+      kinds[index] === 'content' ? line : strippedLines[index]!,
+    )
     .join('\n');
 }
 
 // 開始フェンスに対する閉じ候補がちょうど1つに定まらない本文を検出する
-// （候補が2つ以上の場合と、1つも無い＝閉じない場合の両方をtrueにする）。構造インデントを剥がした後の文字列では、code本文として書かれた
+// （候補が2つ以上の場合と、1つも無い＝閉じない場合の両方をtrueにする）。
+// 構造インデントを剥がした後の文字列では、code本文として書かれた
 // タブ付きのmarker行と、Notionが構造インデントを付けた本物の閉じフェンスが
 // 同じ文字列になり、走査結果からは区別できない。どちらとも解釈できる本文は
 // 除去せず元のまま残す。
@@ -848,15 +851,15 @@ function stripStructureIndent(body: string): string | undefined {
 // 同種同長のfenced codeが本文に2つ以上ある正当な本文もここで拒否する
 // （既知の制約）。実データの検証コーパス（callout 43件）では、この規則で
 // 新たに拒否される本文は観測されていない。
-function hasNonUniqueFenceClosingCandidate(
-  probe: readonly string[],
+function lacksUniqueFenceClosing(
+  strippedLines: readonly string[],
   kinds: readonly FenceLineKind[],
 ): boolean {
-  for (const [index, line] of probe.entries()) {
+  for (const [index, line] of strippedLines.entries()) {
     if (kinds[index] !== 'opening') continue;
     const fence = openingFence(line);
     if (fence === undefined) return true;
-    const closingCandidates = probe
+    const closingCandidates = strippedLines
       .slice(index + 1)
       .filter((candidate) => closesFence(candidate, fence)).length;
     if (closingCandidates !== 1) return true;
