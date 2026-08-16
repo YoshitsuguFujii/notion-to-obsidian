@@ -1157,6 +1157,46 @@ function nextIndexAfterConsumed(
   );
 }
 
+interface AppendTrailingExpansionOptions {
+  target: RootContent[];
+  trailing: string;
+  trailingStart: number | undefined;
+  fullSourceText: string;
+  protectedRanges: readonly ProtectedRange[];
+  siblings: readonly RootContent[];
+  fromIndex: number;
+  additionalConsumedEnd?: number | undefined;
+}
+
+function appendExpandedTrailingAndGetNextIndex({
+  target,
+  trailing,
+  trailingStart,
+  fullSourceText,
+  protectedRanges,
+  siblings,
+  fromIndex,
+  additionalConsumedEnd,
+}: AppendTrailingExpansionOptions): number {
+  const expansion = expandTrailingHtmlFragment(
+    trailing,
+    trailingStart === undefined
+      ? undefined
+      : {
+          trailingStart,
+          fullSourceText,
+          protectedRanges,
+          alignConsumedEnd: (consumedEnd) =>
+            alignConsumedSiblings(siblings, fromIndex, consumedEnd)?.alignedEnd,
+        },
+  );
+  target.push(...expansion.nodes);
+  const consumedEnd =
+    Math.max(expansion.consumedEnd ?? 0, additionalConsumedEnd ?? 0) ||
+    undefined;
+  return nextIndexAfterConsumed(siblings, fromIndex, consumedEnd);
+}
+
 function inlineParagraph(children: readonly PhrasingContent[]): RootContent[] {
   if (children.length === 0) return [];
   return [{ type: 'paragraph', children: [...children] }];
@@ -1719,20 +1759,15 @@ function joinSplitCallouts(
         let nextIndex = splitMatch.closeIndex + 1;
         if (trailing.length > 0) {
           const fromIndex = nextIndex;
-          const expansion = expandTrailingHtmlFragment(trailing, {
+          nextIndex = appendExpandedTrailingAndGetNextIndex({
+            target: result,
+            trailing,
             trailingStart: closeRange.trailingStart,
             fullSourceText: sourceText,
             protectedRanges,
-            alignConsumedEnd: (consumedEnd) =>
-              alignConsumedSiblings(children, fromIndex, consumedEnd)
-                ?.alignedEnd,
-          });
-          result.push(...expansion.nodes);
-          nextIndex = nextIndexAfterConsumed(
-            children,
+            siblings: children,
             fromIndex,
-            expansion.consumedEnd,
-          );
+          });
         }
         index = nextIndex;
         continue;
@@ -1779,25 +1814,15 @@ function joinSplitCallouts(
     let nextIndex = index + 2;
     if (trailing.length > 0) {
       const fromIndex = nextIndex;
-      const expansion = expandTrailingHtmlFragment(
+      nextIndex = appendExpandedTrailingAndGetNextIndex({
+        target: result,
         trailing,
-        trailingRange !== undefined
-          ? {
-              trailingStart: trailingRange.trailingStart,
-              fullSourceText: sourceText,
-              protectedRanges,
-              alignConsumedEnd: (consumedEnd) =>
-                alignConsumedSiblings(children, fromIndex, consumedEnd)
-                  ?.alignedEnd,
-            }
-          : undefined,
-      );
-      result.push(...expansion.nodes);
-      nextIndex = nextIndexAfterConsumed(
-        children,
+        trailingStart: trailingRange?.trailingStart,
+        fullSourceText: sourceText,
+        protectedRanges,
+        siblings: children,
         fromIndex,
-        expansion.consumedEnd,
-      );
+      });
     }
     index = nextIndex;
   }
@@ -1904,19 +1929,15 @@ function joinSplitTables(
     const trailing = sourceText.slice(match.trailingStart, match.trailingEnd);
     if (trailing.length > 0) {
       const fromIndex = nextIndex;
-      const expansion = expandTrailingHtmlFragment(trailing, {
+      nextIndex = appendExpandedTrailingAndGetNextIndex({
+        target: result,
+        trailing,
         trailingStart: match.trailingStart,
         fullSourceText: sourceText,
         protectedRanges,
-        alignConsumedEnd: (consumedEnd) =>
-          alignConsumedSiblings(children, fromIndex, consumedEnd)?.alignedEnd,
-      });
-      result.push(...expansion.nodes);
-      nextIndex = nextIndexAfterConsumed(
-        children,
+        siblings: children,
         fromIndex,
-        expansion.consumedEnd,
-      );
+      });
     }
     index = nextIndex;
   }
@@ -2093,23 +2114,19 @@ function transformParent(
           // （before・columns本文は元文書のスライスではない派生文字列なので、
           //  こちらはtransformedFragmentNodesのままにする。）
           const fromIndex = childIndex + 1;
-          const expansion = expandTrailingHtmlFragment(trailing, {
-            trailingStart: absorbed.trailingStart,
-            fullSourceText: sourceText,
-            protectedRanges,
-            alignConsumedEnd: (consumedEnd) =>
-              alignConsumedSiblings(siblings, fromIndex, consumedEnd)
-                ?.alignedEnd,
-          });
-          transformed.push(...expansion.nodes);
           // 既にtrailingへ含めた兄弟（consumed）と、拡張が追加で消費した兄弟の
           // 大きい方まで読み飛ばす。片方だけを見ると、もう片方に含まれる兄弟を
           // 次のループで再び出力してしまう。
-          nextChildIndex = nextIndexAfterConsumed(
+          nextChildIndex = appendExpandedTrailingAndGetNextIndex({
+            target: transformed,
+            trailing,
+            trailingStart: absorbed.trailingStart,
+            fullSourceText: sourceText,
+            protectedRanges,
             siblings,
             fromIndex,
-            Math.max(consumed.alignedEnd, expansion.consumedEnd ?? 0),
-          );
+            additionalConsumedEnd: consumed.alignedEnd,
+          });
         }
         childIndex = nextChildIndex;
         continue;
@@ -2155,28 +2172,18 @@ function transformParent(
           ),
         });
         const fromIndex = childIndex + 1;
-        const expansion = expandTrailingHtmlFragment(
-          calloutExpansion.trailing,
-          calloutExpansion.trailingStart === undefined
-            ? undefined
-            : {
-                trailingStart: calloutExpansion.trailingStart,
-                fullSourceText: sourceText,
-                protectedRanges,
-                alignConsumedEnd: (consumedEnd) =>
-                  alignConsumedSiblings(siblings, fromIndex, consumedEnd)
-                    ?.alignedEnd,
-              },
-        );
-        transformed.push(...expansion.nodes);
-        nextChildIndex = nextIndexAfterConsumed(
+        nextChildIndex = appendExpandedTrailingAndGetNextIndex({
+          target: transformed,
+          trailing: calloutExpansion.trailing,
+          trailingStart: calloutExpansion.trailingStart,
+          fullSourceText: sourceText,
+          protectedRanges,
           siblings,
           fromIndex,
           // 要素を元文書から切り出し直した場合、trailingの拡張が兄弟を消費しなくても
           // 切り出しの時点で既に後続の兄弟を取り込んでいる。大きい方を採る。
-          Math.max(expansion.consumedEnd ?? 0, reunited?.consumedEnd ?? 0) ||
-            undefined,
-        );
+          additionalConsumedEnd: reunited?.consumedEnd,
+        });
         childIndex = nextChildIndex;
         continue;
       }
@@ -2206,25 +2213,15 @@ function transformParent(
         for (const node of fragment.children) restoreUnderscoreTagsDeep(node);
         transformed.push(...fragment.children);
         const fromIndex = childIndex + 1;
-        const expansion = expandTrailingHtmlFragment(
-          columnsSplit.trailing,
-          columnsSplit.trailingStart === undefined
-            ? undefined
-            : {
-                trailingStart: columnsSplit.trailingStart,
-                fullSourceText: sourceText,
-                protectedRanges,
-                alignConsumedEnd: (consumedEnd) =>
-                  alignConsumedSiblings(siblings, fromIndex, consumedEnd)
-                    ?.alignedEnd,
-              },
-        );
-        transformed.push(...expansion.nodes);
-        nextChildIndex = nextIndexAfterConsumed(
+        nextChildIndex = appendExpandedTrailingAndGetNextIndex({
+          target: transformed,
+          trailing: columnsSplit.trailing,
+          trailingStart: columnsSplit.trailingStart,
+          fullSourceText: sourceText,
+          protectedRanges,
           siblings,
           fromIndex,
-          expansion.consumedEnd,
-        );
+        });
         childIndex = nextChildIndex;
         continue;
       }
@@ -2243,25 +2240,15 @@ function transformParent(
         for (const node of fragment.children) restoreUnderscoreTagsDeep(node);
         transformed.push(...fragment.children);
         const fromIndex = childIndex + 1;
-        const expansion = expandTrailingHtmlFragment(
-          tableSplit.trailing,
-          tableSplit.trailingStart === undefined
-            ? undefined
-            : {
-                trailingStart: tableSplit.trailingStart,
-                fullSourceText: sourceText,
-                protectedRanges,
-                alignConsumedEnd: (consumedEnd) =>
-                  alignConsumedSiblings(siblings, fromIndex, consumedEnd)
-                    ?.alignedEnd,
-              },
-        );
-        transformed.push(...expansion.nodes);
-        nextChildIndex = nextIndexAfterConsumed(
+        nextChildIndex = appendExpandedTrailingAndGetNextIndex({
+          target: transformed,
+          trailing: tableSplit.trailing,
+          trailingStart: tableSplit.trailingStart,
+          fullSourceText: sourceText,
+          protectedRanges,
           siblings,
           fromIndex,
-          expansion.consumedEnd,
-        );
+        });
         childIndex = nextChildIndex;
         continue;
       }
@@ -2284,25 +2271,15 @@ function transformParent(
         for (const node of fragment.children) restoreUnderscoreTagsDeep(node);
         transformed.push(...fragment.children);
         const fromIndex = childIndex + 1;
-        const expansion = expandTrailingHtmlFragment(
-          syncedBlock.trailing,
-          syncedBlock.trailingStart === undefined
-            ? undefined
-            : {
-                trailingStart: syncedBlock.trailingStart,
-                fullSourceText: sourceText,
-                protectedRanges,
-                alignConsumedEnd: (consumedEnd) =>
-                  alignConsumedSiblings(siblings, fromIndex, consumedEnd)
-                    ?.alignedEnd,
-              },
-        );
-        transformed.push(...expansion.nodes);
-        nextChildIndex = nextIndexAfterConsumed(
+        nextChildIndex = appendExpandedTrailingAndGetNextIndex({
+          target: transformed,
+          trailing: syncedBlock.trailing,
+          trailingStart: syncedBlock.trailingStart,
+          fullSourceText: sourceText,
+          protectedRanges,
           siblings,
           fromIndex,
-          expansion.consumedEnd,
-        );
+        });
         childIndex = nextChildIndex;
         continue;
       }

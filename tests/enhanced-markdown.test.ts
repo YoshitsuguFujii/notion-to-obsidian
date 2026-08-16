@@ -2208,6 +2208,62 @@ describe('transformEnhancedMarkdown', () => {
   const columnsHtml =
     '<columns>\n<column>\n本文左\n</column>\n<column>\n本文右\n</column>\n</columns>\n';
 
+  it('構文上の分裂や吸収を経た既知ブロックの後続本文を一度だけ保持する', async () => {
+    const cases = [
+      {
+        input:
+          '- item one\n- item two\n  <callout icon="💡">\n  本文\n</callout>\nリスト境界後続\n',
+        trailing: 'リスト境界後続',
+        sourceTag: '<callout',
+      },
+      {
+        input: '導入\n<callout icon="💡">\n本文\n\n</callout>\n段落境界後続\n',
+        trailing: '段落境界後続',
+        sourceTag: '<callout',
+      },
+      {
+        input:
+          '- 項目\n\t- 子\n\t<table>\n\t<colgroup>\n\t<col>\n\t</colgroup>\n<tr>\n<td>A</td>\n<td>B</td>\n</tr>\n</table>\n表境界後続\n',
+        trailing: '表境界後続',
+        sourceTag: '<table',
+      },
+      {
+        input: `導入\n${columnsHtml}段落吸収後続\n\n段落吸収独立\n`,
+        trailing: '段落吸収後続',
+        sourceTag: '<columns',
+      },
+      {
+        input:
+          '<callout icon="i">\n\t本文\n\t```ruby\nclass A\n\nend\n\t```\n</callout>\n再結合後続\n',
+        trailing: '再結合後続',
+        sourceTag: '<callout',
+      },
+      {
+        input: `${columnsHtml}columns後続\n`,
+        trailing: 'columns後続',
+        sourceTag: '<columns',
+      },
+      {
+        input: `${tableHtml}table後続\n`,
+        trailing: 'table後続',
+        sourceTag: '<table',
+      },
+      {
+        input:
+          '<synced_block url="https://example.invalid/block">\n共有本文\n</synced_block>\nsynced後続\n',
+        trailing: 'synced後続',
+        sourceTag: '<synced_block',
+      },
+    ];
+
+    for (const { input, trailing, sourceTag } of cases) {
+      const output = await transformEnhancedMarkdown(input);
+
+      expect(output).not.toContain(sourceTag);
+      expect(output.split(trailing)).toHaveLength(2);
+    }
+  });
+
   it('</columns>の直後に空行がない場合も、閉じタグ以降の本文を捨てずに保持する', async () => {
     const output = await transformEnhancedMarkdown(
       `${columnsHtml}後続の段落\n`,
