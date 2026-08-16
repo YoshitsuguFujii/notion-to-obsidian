@@ -32,25 +32,40 @@ export function closesFence(line: string, fence: Fence): boolean {
   return run[0] === fence.marker && run.length >= fence.length;
 }
 
-// 各行が fenced code の内側かどうかを返す。開始フェンス行と閉じフェンス行
-// 自体もcode領域の一部として true を返す（フェンス行を構造タグとして
-// 解釈させないため）。
-export function fencedCodeLineFlags(lines: readonly string[]): boolean[] {
-  const flags: boolean[] = [];
+// フェンス行そのものとcode本文を呼び出し側が区別できるようにするための行種別。
+// 「フェンス行は構造として書き換えるが、code本文は1バイトも変えない」という
+// 扱いが必要な変換があり、内側かどうかの真偽値だけでは表現できない。
+export type FenceLineKind = 'outside' | 'opening' | 'content' | 'closing';
+
+// 各行の種別を返す。閉じフェンスが現れないまま入力が終わる場合、開始フェンス
+// 以降はcontentのままにする（閉じたと見なして構造行を作らない）。
+export function fencedCodeLineKinds(lines: readonly string[]): FenceLineKind[] {
+  const kinds: FenceLineKind[] = [];
   let fence: Fence | undefined;
   for (const line of lines) {
     if (fence) {
-      flags.push(true);
-      if (closesFence(line, fence)) fence = undefined;
+      if (closesFence(line, fence)) {
+        kinds.push('closing');
+        fence = undefined;
+        continue;
+      }
+      kinds.push('content');
       continue;
     }
     const opened = openingFence(line);
     if (opened) {
-      flags.push(true);
+      kinds.push('opening');
       fence = opened;
       continue;
     }
-    flags.push(false);
+    kinds.push('outside');
   }
-  return flags;
+  return kinds;
+}
+
+// 各行が fenced code の内側かどうかを返す。開始フェンス行と閉じフェンス行
+// 自体もcode領域の一部として true を返す（フェンス行を構造タグとして
+// 解釈させないため）。
+export function fencedCodeLineFlags(lines: readonly string[]): boolean[] {
+  return fencedCodeLineKinds(lines).map((kind) => kind !== 'outside');
 }
