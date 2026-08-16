@@ -1697,6 +1697,42 @@ describe('transformEnhancedMarkdown', () => {
     );
   });
 
+  it('リスト項目の本文に続くcallout開始タグだけを除去し、本文・callout・後続本文を順に一度ずつ保持する', async () => {
+    const input =
+      '- 先行項目\n- 保持する本文\n  <callout icon="💡">\n  callout本文\n</callout>\ncallout後続\n';
+
+    await expect(transformEnhancedMarkdown(input)).resolves.toBe(
+      '- 先行項目\n- 保持する本文\n  > [!note]\n  > callout本文\n\ncallout後続\n',
+    );
+  });
+
+  it('開始タグだけを持つ末尾のリスト項目を除去し、先行項目・table・後続本文を順に一度ずつ保持する', async () => {
+    const input =
+      '- 保持する項目\n- <table>\n  <colgroup>\n  <col>\n  </colgroup>\n<tr>\n<td>A</td>\n<td>B</td>\n</tr>\n</table>\ntable後続\n';
+
+    await expect(transformEnhancedMarkdown(input)).resolves.toBe(
+      '- 保持する項目\n\n|   |   |\n| - | - |\n| A | B |\n\ntable後続\n',
+    );
+  });
+
+  it('callout開始タグだけのリストは残さず、calloutと後続本文を順に一度ずつ保持する', async () => {
+    const input =
+      '- <callout icon="💡">\n  callout本文\n</callout>\ncallout後続\n';
+
+    await expect(transformEnhancedMarkdown(input)).resolves.toBe(
+      '> [!note]\n> callout本文\n\ncallout後続\n',
+    );
+  });
+
+  it('table開始タグだけのリストは残さず、tableと後続本文を順に一度ずつ保持する', async () => {
+    const input =
+      '- <table>\n  <colgroup>\n  <col>\n  </colgroup>\n<tr>\n<td>A</td>\n<td>B</td>\n</tr>\n</table>\ntable後続\n';
+
+    await expect(transformEnhancedMarkdown(input)).resolves.toBe(
+      '|   |   |\n| - | - |\n| A | B |\n\ntable後続\n',
+    );
+  });
+
   it('箇条書きリスト内で崩壊したコードフェンスも、番号付きリストと同様に復元される', async () => {
     // 崩壊が起きる構造条件（インデント不足の行がリストを終了させるため、
     // 最後のlistItemの末尾でのみ起こる）はリストの種別に依らない。

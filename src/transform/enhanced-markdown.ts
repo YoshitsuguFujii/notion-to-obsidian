@@ -1,4 +1,4 @@
-import type { PhrasingContent, Root, RootContent } from 'mdast';
+import type { List, PhrasingContent, Root, RootContent } from 'mdast';
 import type { Parent } from 'unist';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
@@ -1206,6 +1206,68 @@ function computeTrailingExpansion({
   };
 }
 
+interface JoinedBlockAfterListOptions {
+  children: readonly RootContent[];
+  list: List;
+  closeIndex: number;
+  elementValue: string;
+  trailingStart: number;
+  trailingEnd: number;
+  sourceText: string;
+  protectedRanges: readonly ProtectedRange[];
+}
+
+interface JoinedBlockAfterListResult {
+  nodes: RootContent[];
+  nextIndex: number;
+}
+
+// 呼び出し元の検出が成功した時点で、listは1つ以上のlistItemを持ち、最後の
+// listItemの最後の子が分裂した要素の開始タグであることが証明されている。
+// ここでは証拠の判定を行わず、証明済みの開始タグを取り除いた後の出力だけを計算する。
+// 開始タグを取り除いた結果、最後のlistItemが空になる場合はそのlistItemごと落とし、
+// list自体が空になる場合はlistを出力しない。
+function computeJoinedBlockAfterList({
+  children,
+  list,
+  closeIndex,
+  elementValue,
+  trailingStart,
+  trailingEnd,
+  sourceText,
+  protectedRanges,
+}: JoinedBlockAfterListOptions): JoinedBlockAfterListResult {
+  const nodes: RootContent[] = [];
+  const lastItem = list.children.at(-1)!;
+  const remainingChildren = lastItem.children.slice(0, -1);
+  const remainingItems =
+    remainingChildren.length > 0
+      ? [
+          ...list.children.slice(0, -1),
+          { ...lastItem, children: remainingChildren },
+        ]
+      : list.children.slice(0, -1);
+  if (remainingItems.length > 0)
+    nodes.push({ ...list, children: remainingItems });
+  nodes.push({ type: 'html', value: elementValue });
+
+  let nextIndex = closeIndex + 1;
+  const trailing = sourceText.slice(trailingStart, trailingEnd);
+  if (trailing.length > 0) {
+    const expansion = computeTrailingExpansion({
+      trailing,
+      trailingStart,
+      fullSourceText: sourceText,
+      protectedRanges,
+      siblings: children,
+      fromIndex: nextIndex,
+    });
+    nodes.push(...expansion.nodes);
+    nextIndex = expansion.nextIndex;
+  }
+  return { nodes, nextIndex };
+}
+
 function inlineParagraph(children: readonly PhrasingContent[]): RootContent[] {
   if (children.length === 0) return [];
   return [{ type: 'paragraph', children: [...children] }];
@@ -1732,17 +1794,6 @@ function joinSplitCallouts(
         bodyEnd !== undefined &&
         closeStart !== undefined
       ) {
-        const lastItem = node.children.at(-1)!;
-        const remainingChildren = lastItem.children.slice(0, -1);
-        const remainingItems =
-          remainingChildren.length > 0
-            ? [
-                ...node.children.slice(0, -1),
-                { ...lastItem, children: remainingChildren },
-              ]
-            : node.children.slice(0, -1);
-        if (remainingItems.length > 0)
-          result.push({ ...node, children: remainingItems });
         // 開始タグから本文の終端までを一続きに切り出し、閉じタグは改行1つで繋ぐ。
         // 本文が複数ノードへ分かれていても、兄弟は元文書上で連続しているため
         // この範囲に収まる。閉じタグ直前の隙間（空行を含みうる）は改行1つへ
@@ -1752,34 +1803,18 @@ function joinSplitCallouts(
           sourceText.slice(openStart, bodyEnd) +
           '\n' +
           sourceText.slice(closeStart, closeRange.closeTagEnd);
-        result.push({ type: 'html', value: combined });
-        const trailing = sourceText.slice(
-          closeRange.trailingStart,
-          closeRange.trailingEnd,
-        );
-        // trailingの崩壊コードフェンス保護範囲は、外側のprotectedRanges
-        // （元文書全体の座標系）を単純に再投影するのではなく、trailing
-        // 自身を基準に独立してpre-scanする（expandTrailingHtmlFragmentと
-        // 同じ方式）。外側のprotectedRangesの再投影だけに頼ると、
-        // このtrailing範囲に対応する保護範囲が元文書側で確定していない
-        // 場合（callout吸収の影響で元のpre-scanが正しく走らなかった等）
-        // に保護範囲が空になり、trailing内の崩壊コードフェンスが
-        // 未検出のまま残る欠陥が実データで確認された。
-        let nextIndex = splitMatch.closeIndex + 1;
-        if (trailing.length > 0) {
-          const fromIndex = nextIndex;
-          const expansion = computeTrailingExpansion({
-            trailing,
-            trailingStart: closeRange.trailingStart,
-            fullSourceText: sourceText,
-            protectedRanges,
-            siblings: children,
-            fromIndex,
-          });
-          result.push(...expansion.nodes);
-          nextIndex = expansion.nextIndex;
-        }
-        index = nextIndex;
+        const joined = computeJoinedBlockAfterList({
+          children,
+          list: node,
+          closeIndex: splitMatch.closeIndex,
+          elementValue: combined,
+          trailingStart: closeRange.trailingStart,
+          trailingEnd: closeRange.trailingEnd,
+          sourceText,
+          protectedRanges,
+        });
+        result.push(...joined.nodes);
+        index = joined.nextIndex;
         continue;
       }
     }
@@ -1922,36 +1957,18 @@ function joinSplitTables(
       index += 1;
       continue;
     }
-    // 開始タグのhtmlノードだけをlistから取り除く。listItemが空になる場合は
-    // そのlistItemごと落とす（joinSplitCalloutsのlist分岐と同じ扱い）。
-    const lastItem = node.children.at(-1)!;
-    const remainingChildren = lastItem.children.slice(0, -1);
-    const remainingItems =
-      remainingChildren.length > 0
-        ? [
-            ...node.children.slice(0, -1),
-            { ...lastItem, children: remainingChildren },
-          ]
-        : node.children.slice(0, -1);
-    if (remainingItems.length > 0)
-      result.push({ ...node, children: remainingItems });
-    result.push({ type: 'html', value: match.element });
-    let nextIndex = match.closeIndex + 1;
-    const trailing = sourceText.slice(match.trailingStart, match.trailingEnd);
-    if (trailing.length > 0) {
-      const fromIndex = nextIndex;
-      const expansion = computeTrailingExpansion({
-        trailing,
-        trailingStart: match.trailingStart,
-        fullSourceText: sourceText,
-        protectedRanges,
-        siblings: children,
-        fromIndex,
-      });
-      result.push(...expansion.nodes);
-      nextIndex = expansion.nextIndex;
-    }
-    index = nextIndex;
+    const joined = computeJoinedBlockAfterList({
+      children,
+      list: node,
+      closeIndex: match.closeIndex,
+      elementValue: match.element,
+      trailingStart: match.trailingStart,
+      trailingEnd: match.trailingEnd,
+      sourceText,
+      protectedRanges,
+    });
+    result.push(...joined.nodes);
+    index = joined.nextIndex;
   }
   return result;
 }
